@@ -16,6 +16,8 @@ from sticker_creator.utils.sticker_export import (
     encode_sticker,
     export_sticker,
     profile_for,
+    resolve_format,
+    save_dialog_filter,
 )
 from sticker_creator.utils.sticker_resize import resize_to_512
 
@@ -95,3 +97,57 @@ def test_failure_returns_false(sticker):
     # A non-RGBA array makes ImageSaver fail; the policy propagates that.
     rgb = sticker[:, :, :3]
     assert export_sticker(rgb, "/nonexistent/dir/out.png", ExportFormat.PNG) is False
+
+
+# ── Target identity: the dialog filter string and its reverse ────────────────
+
+
+def test_save_dialog_filter_lists_all_targets_and_all_files():
+    # The single source for the dialog's filter argument: every target's label
+    # plus the trailing All Files entry, ";;"-joined.
+    parts = save_dialog_filter().split(";;")
+    assert parts == [
+        ExportFormat.PNG.filter_label,
+        ExportFormat.WEBP.filter_label,
+        ExportFormat.WHATSAPP_WEBP.filter_label,
+        "All Files (*)",
+    ]
+
+
+def test_resolve_whatsapp_filter_wins_over_suffix():
+    # Picking the WhatsApp filter forces WHATSAPP_WEBP regardless of the path's
+    # suffix — the first branch of the old if-chain.
+    label = ExportFormat.WHATSAPP_WEBP.filter_label
+    assert resolve_format(label, "out.webp") is ExportFormat.WHATSAPP_WEBP
+    assert resolve_format(label, "out.png") is ExportFormat.WHATSAPP_WEBP
+    assert resolve_format(label, "out") is ExportFormat.WHATSAPP_WEBP
+
+
+def test_resolve_webp_filter_with_webp_path():
+    assert (
+        resolve_format(ExportFormat.WEBP.filter_label, "out.webp")
+        is ExportFormat.WEBP
+    )
+
+
+def test_resolve_png_filter_with_png_path():
+    assert (
+        resolve_format(ExportFormat.PNG.filter_label, "out.png")
+        is ExportFormat.PNG
+    )
+
+
+def test_resolve_webp_filter_with_png_path_follows_suffix():
+    # The plain filters aren't matched by label; "foo.png" stays PNG even under
+    # the WebP filter, exactly as the old suffix-only branch did.
+    assert (
+        resolve_format(ExportFormat.WEBP.filter_label, "out.png")
+        is ExportFormat.PNG
+    )
+
+
+def test_resolve_empty_filter_falls_back_to_suffix():
+    assert resolve_format("", "out.webp") is ExportFormat.WEBP
+    assert resolve_format("", "out.png") is ExportFormat.PNG
+    assert resolve_format("", "out.gif") is ExportFormat.PNG
+    assert resolve_format("", "out") is ExportFormat.PNG

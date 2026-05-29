@@ -32,7 +32,8 @@ from sticker_creator.session import StickerSession
 from sticker_creator.workflow import StickerWorkflow
 from sticker_creator.utils.clipboard import ClipboardManager
 from sticker_creator.utils.file_io import ImageLoader
-from sticker_creator.utils.sticker_export import ExportFormat, export_sticker
+from sticker_creator.utils import sticker_export
+from sticker_creator.utils.sticker_export import export_sticker
 from sticker_creator.utils.icons import icon_undo, icon_clear
 from sticker_creator.utils.settings import Keys, get_settings
 from sticker_creator.widgets.drop_overlay import ACCEPTED_EXTENSIONS, DropOverlay
@@ -469,22 +470,12 @@ class MainWindow(QMainWindow):
             self,
             "Save Sticker",
             str(Path(start_dir) / default_name),
-            (
-                "PNG Image (*.png);;"
-                "WebP Image (*.webp);;"
-                "WhatsApp Sticker — 512×512 WebP (*.webp);;"
-                "All Files (*)"
-            ),
+            sticker_export.save_dialog_filter(),
         )
         if not file_path:
             return
         path = Path(file_path)
-        if "WhatsApp Sticker" in (selected_filter or ""):
-            fmt = ExportFormat.WHATSAPP_WEBP
-        elif path.suffix.lower() == ".webp":
-            fmt = ExportFormat.WEBP
-        else:
-            fmt = ExportFormat.PNG
+        fmt = sticker_export.resolve_format(selected_filter, path)
         export_sticker(sticker, path, fmt)
         settings.setValue(Keys.LAST_SAVE_DIR, str(path.parent))
         self._toast.show_success(f"Saved: {path.name}")
