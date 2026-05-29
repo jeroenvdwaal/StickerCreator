@@ -12,10 +12,7 @@ import pytest
 pytestmark = pytest.mark.requires_qt
 
 from sticker_creator.segmentation.engine import SegmentationEngine
-from sticker_creator.segmentation.model_registry import (
-    MIN_CHECKPOINT_BYTES,
-    ModelRegistry,
-)
+from sticker_creator.segmentation.model_registry import ModelRegistry
 from sticker_creator.segmentation.sam_segmenter import SamSegmenter
 from sticker_creator.segmentation.segmenter import Segmenter, SegmenterWorker
 
@@ -77,12 +74,6 @@ def fake_settings(monkeypatch):
     return store
 
 
-def _write_valid_checkpoint(path):
-    with open(path, "wb") as f:
-        f.truncate(MIN_CHECKPOINT_BYTES + 1)
-    return path
-
-
 class TestProtocolConformance:
     def test_sam_segmenter_is_an_engine(self, model_dir):
         assert isinstance(SamSegmenter(model_dir), SegmentationEngine)
@@ -94,7 +85,7 @@ class TestProtocolConformance:
 class TestSegmenterWorker:
     """Drive the worker's slots directly (synchronous, no thread)."""
 
-    def test_load_emits_model_loaded_and_persists(
+    def test_load_emits_model_loaded_without_persisting(
         self, qtbot, model_dir, fake_settings
     ):
         engine = FakeEngine(model_dir)
@@ -105,7 +96,9 @@ class TestSegmenterWorker:
 
         assert blocker.args == ["sam2.1_hiera_tiny"]
         assert engine.load_calls == ["sam2.1_hiera_tiny"]
-        assert fake_settings["active_model"] == "sam2.1_hiera_tiny"
+        # The worker is no longer the writer of the active model — the catalog
+        # (GUI thread) persists it. The worker must not touch QSettings.
+        assert "active_model" not in fake_settings
 
     def test_load_none_resolves_persisted_model(
         self, qtbot, model_dir, fake_settings
@@ -192,30 +185,55 @@ class TestSegmenterFacade:
         finally:
             seg.shutdown()
 
-    def test_available_models_reflects_registry(
-        self, model_dir, fake_settings
-    ):
-        _write_valid_checkpoint(model_dir / "sam2.1_hiera_tiny.pt")
-        fake_settings["active_model"] = "sam2.1_hiera_tiny"
-        seg = Segmenter(engine=FakeEngine(model_dir))
+    def test_exposes_catalog_over_worker_registry(self, model_dir, fake_settings):
+        """The facade hands out a catalog backed by the worker's registry."""
+        engine = FakeEngine(model_dir)
+        seg = Segmenter(engine=engine)
         try:
-            by_name = {m["name"]: m for m in seg.available_models()}
-            assert by_name["sam2.1_hiera_tiny"]["is_downloaded"]
-            assert by_name["sam2.1_hiera_tiny"]["is_active"]
-            assert not by_name["sam2.1_hiera_large"]["is_downloaded"]
+            assert seg.catalog.registry is engine.registry
         finally:
             seg.shutdown()
 
-    def test_delete_model_unlinks_and_clears_active(
-        self, model_dir, fake_settings
+    def test_set_active_model_persists_and_loads(
+        self, qtbot, model_dir, fake_settings
     ):
-        _write_valid_checkpoint(model_dir / "sam2.1_hiera_tiny.pt")
-        fake_settings["active_model"] = "sam2.1_hiera_tiny"
-        seg = Segmenter(engine=FakeEngine(model_dir))
+        """set_active_model records the choice in the catalog and reloads it."""
+        engine = FakeEngine(model_dir)
+        seg = Segmenter(engine=engine)
         try:
-            assert seg.delete_model("sam2.1_hiera_tiny") is True
-            assert not (model_dir / "sam2.1_hiera_tiny.pt").exists()
-            assert "active_model" not in fake_settings
-            assert seg.delete_model("sam2.1_hiera_large") is False
+            with qtbot.waitSignal(seg.model_loaded, timeout=2000):
+                seg.set_active_model("sam2.1_hiera_small")
+            assert fake_settings["active_model"] == "sam2.1_hiera_small"
+            assert seg.active_model_name == "sam2.1_hiera_small"
+        finally:
+            seg.shutdown()
+
+    def test_worker_load_resolving_to_default_syncs_catalog_once(
+        self, qtbot, model_dir, fake_settings
+    ):
+        """A worker-driven load that resolves to a different/default name leaves
+        the catalog consistent and fires active_model_changed exactly once.
+
+        Nothing is persisted up front, so the FakeEngine resolves ``None`` to
+        its default ("fake-model"). The catalog (GUI thread) — not the worker —
+        must record that resolved name and announce it a single time.
+        """
+        engine = FakeEngine(model_dir)
+        seg = Segmenter(engine=engine)
+        changes: list[object] = []
+        seg.catalog.active_model_changed.connect(changes.append)
+        try:
+            with qtbot.waitSignal(seg.model_loaded, timeout=2000) as loaded:
+                seg.load_model()  # None → engine default
+            assert loaded.args == ["fake-model"]
+            assert engine.load_calls == [None]
+            # The catalog became the consistent single source of truth …
+            assert seg.active_model_name == "fake-model"
+            assert fake_settings["active_model"] == "fake-model"
+            # … and announced the change exactly once (no reload-driven echo).
+            qtbot.wait(50)
+            assert changes == ["fake-model"]
+            # Resolving to the default must not have re-triggered a second load.
+            assert engine.load_calls == [None]
         finally:
             seg.shutdown()

@@ -292,6 +292,14 @@ class MainWindow(QMainWindow):
         # arrives with no model loaded.
         self.workflow.model_required.connect(self._on_model_required)
 
+        # Catalog — the single source of truth for model identity + active
+        # state. Widgets re-render from these signals instead of the window
+        # hand-syncing every mirror of "the active model".
+        self.segmenter.catalog.models_changed.connect(self._refresh_model_list)
+        self.segmenter.catalog.active_model_changed.connect(
+            self._on_active_model_changed
+        )
+
         # Segmenter — UI-local feedback only (routing lives in the workflow).
         self.segmenter.model_loaded.connect(self._on_model_loaded)
         self.segmenter.model_error.connect(self._on_model_error)
@@ -399,12 +407,17 @@ class MainWindow(QMainWindow):
         else:
             self._model_status_label.setText("  No model loaded  ")
 
+    @Slot(object)
+    def _on_active_model_changed(self, _name: object) -> None:
+        """The catalog's active selection changed — re-render from it."""
+        self._refresh_model_list()
+
     @Slot(str)
-    def _on_model_loaded(self, model_name: str) -> None:
+    def _on_model_loaded(self, _model_name: str) -> None:
+        # The catalog records the loaded name and fires active_model_changed,
+        # which drives _refresh_model_list. Here we only clear UI-local feedback.
         self.placeholder.set_model_status("")
         self.placeholder.dismiss_alert()
-        self._refresh_model_list()
-        self._update_model_status_label()
 
     @Slot(str)
     def _on_model_error(self, _err: str) -> None:
@@ -414,13 +427,13 @@ class MainWindow(QMainWindow):
             severity="info",
         )
         self._refresh_model_list()
-        self._update_model_status_label()
 
     @Slot()
     def _on_manage_models(self) -> None:
-        dialog = ModelManager(self.segmenter, self)
-        dialog.models_changed.connect(self._refresh_model_list)
-        dialog.exec()
+        # The dialog mutates the shared catalog, which re-renders this window via
+        # the catalog's models_changed / active_model_changed signals — no extra
+        # cross-wiring needed.
+        ModelManager(self.segmenter, self).exec()
 
     @Slot(str)
     def _on_model_selected(self, name: str) -> None:
@@ -430,8 +443,9 @@ class MainWindow(QMainWindow):
             self.segmenter.set_active_model(name)
 
     def _refresh_model_list(self) -> None:
-        models = self.segmenter.available_models()
-        self.placeholder.set_models(models, self.segmenter.active_model_name)
+        catalog = self.segmenter.catalog
+        self.placeholder.set_models(catalog.models(), catalog.active_model_name)
+        self._update_model_status_label()
 
     # ── Save / Copy ────────────────────────────────────────────────────────
 

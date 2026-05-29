@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sticker_creator.segmentation.model_catalog import ModelInfo
 from sticker_creator.segmentation.segmenter import Segmenter
 from sticker_creator.utils.model_downloader import ModelDownloader
 from sticker_creator.utils.worker_thread import WorkerThread
@@ -30,26 +31,6 @@ from sticker_creator.utils.worker_thread import WorkerThread
 
 # Maximum simultaneous downloads allowed
 _MAX_CONCURRENT_DOWNLOADS = 3
-
-# Friendly name + one-line, jargon-free description per checkpoint.
-_MODEL_META: dict[str, tuple[str, str]] = {
-    "sam2.1_hiera_tiny": (
-        "Tiny",
-        "Fastest. A great default — works well on any hardware.",
-    ),
-    "sam2.1_hiera_small": (
-        "Small",
-        "A little slower than Tiny, with slightly cleaner edges.",
-    ),
-    "sam2.1_hiera_base_plus": (
-        "Base+",
-        "Balanced speed and edge accuracy.",
-    ),
-    "sam2.1_hiera_large": (
-        "Large",
-        "Best edge accuracy. Needs more memory and time.",
-    ),
-}
 
 
 def _themed(*names: str) -> QIcon:
@@ -110,15 +91,11 @@ class _DownloadHandle(QObject):
 class ModelManager(QDialog):
     """Dialog for managing SAM 2 model checkpoints.
 
-    Uses the provided ``Segmenter`` to query available models, trigger
-    downloads, delete checkpoints, and switch the active model.
-
-    Signals:
-        models_changed: Emitted when the set of available models changes
-            (download completed, model deleted, or active model switched).
+    Drives the segmenter's :class:`ModelCatalog` to list models, trigger
+    downloads, delete checkpoints, and switch the active model. The catalog's
+    own ``models_changed`` / ``active_model_changed`` signals re-render the
+    rest of the app, so this dialog exposes no change signal of its own.
     """
-
-    models_changed = Signal()
 
     def __init__(self, segmenter: Segmenter, parent: QWidget | None = None):
         super().__init__(parent)
@@ -127,6 +104,7 @@ class ModelManager(QDialog):
         self.setMinimumHeight(480)
 
         self._segmenter = segmenter
+        self._catalog = segmenter.catalog
         self._downloads: dict[str, _DownloadHandle] = {}
         self._active_download_count = 0
 
@@ -210,13 +188,10 @@ class ModelManager(QDialog):
     # ── Public API ─────────────────────────────────────────────────────────
 
     def refresh(self) -> None:
-        """Rebuild the model cards from the segmenter's current state."""
-        models = self._segmenter.available_models()
-        active_name = self._segmenter.active_model_name
-
+        """Rebuild the model cards from the catalog's current state."""
         self._clear_rows()
-        for model_info in models:
-            self._add_card(model_info, active_name)
+        for model_info in self._catalog.models():
+            self._add_card(model_info)
         self._rows_layout.addStretch()
 
     # ── Card management ────────────────────────────────────────────────────
@@ -233,14 +208,14 @@ class ModelManager(QDialog):
                 widget.setParent(None)
                 widget.deleteLater()
 
-    def _add_card(self, model_info: dict, active_name: str | None) -> None:
+    def _add_card(self, model_info: ModelInfo) -> None:
         """Add one model card to the layout."""
-        name = model_info["name"]
-        size = model_info["size"]
-        is_downloaded = model_info["is_downloaded"]
-        is_active = model_info["is_active"]
+        name = model_info.name
+        size = model_info.size
+        is_downloaded = model_info.is_downloaded
+        is_active = model_info.is_active
         is_downloading = name in self._downloads
-        title, desc = _MODEL_META.get(name, (name, ""))
+        title, desc = model_info.label, model_info.description
 
         state = (
             "downloading" if is_downloading
@@ -356,10 +331,9 @@ class ModelManager(QDialog):
 
     def _activate(self, name: str) -> None:
         """Make ``name`` the active model."""
-        if name == self._segmenter.active_model_name:
+        if name == self._catalog.active_model_name:
             return
         self._segmenter.set_active_model(name)
-        self.models_changed.emit()
         self.refresh()
 
     @Slot(str)
@@ -399,8 +373,7 @@ class ModelManager(QDialog):
     @Slot(str)
     def _on_delete(self, model_name: str) -> None:
         """Delete a downloaded checkpoint file."""
-        self._segmenter.delete_model(model_name)
-        self.models_changed.emit()
+        self._catalog.delete_model(model_name)
         self.refresh()
 
     @Slot(str, int)
@@ -422,7 +395,7 @@ class ModelManager(QDialog):
         """Handle a completed download."""
         self._downloads.pop(model_name, None)
         self._active_download_count -= 1
-        self.models_changed.emit()
+        self._catalog.notify_downloaded()
         self.refresh()
 
     @Slot(str, str)
@@ -430,7 +403,6 @@ class ModelManager(QDialog):
         """Handle a download error."""
         self._downloads.pop(model_name, None)
         self._active_download_count -= 1
-        title = _MODEL_META.get(model_name, (model_name, ""))[0]
+        title = self._catalog.label_for(model_name)
         self._show_error(f"Could not download {title}: {error_msg}")
-        self.models_changed.emit()
         self.refresh()

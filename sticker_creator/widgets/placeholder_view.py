@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sticker_creator.segmentation.model_catalog import ModelInfo
+
 
 def _themed(name: str, fallback: QIcon | None = None) -> QIcon:
     icon = QIcon.fromTheme(name)
@@ -157,18 +159,18 @@ class PlaceholderView(QWidget):
 
     # ── Public API ─────────────────────────────────────────────────────────
 
-    def set_models(self, models: list[dict], active: str | None) -> None:
+    def set_models(self, models: list[ModelInfo], active: str | None) -> None:
         """Populate the combo with downloaded models."""
         self._suppress_model_signal = True
         self.model_combo.clear()
-        downloaded = [m for m in models if m.get("is_downloaded")]
+        downloaded = [m for m in models if m.is_downloaded]
         if not downloaded:
             self.model_combo.addItem("(no models installed)", None)
             self.model_combo.setEnabled(False)
         else:
             self.model_combo.setEnabled(True)
             for m in downloaded:
-                self.model_combo.addItem(m["name"], m["name"])
+                self.model_combo.addItem(m.label, m.name)
             if active:
                 idx = self.model_combo.findData(active)
                 if idx >= 0:
