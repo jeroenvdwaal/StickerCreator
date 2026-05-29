@@ -5,11 +5,24 @@ of the right kind and (for WhatsApp) the right canvas size, so the policy
 "WhatsApp = 512×512 WebP" is pinned independent of the UI that selects it.
 """
 
+import io
+
 import numpy as np
 import pytest
 from PIL import Image
 
-from sticker_creator.utils.sticker_export import ExportFormat, export_sticker
+from sticker_creator.utils.sticker_export import (
+    ExportFormat,
+    encode_sticker,
+    export_sticker,
+    profile_for,
+)
+from sticker_creator.utils.sticker_resize import resize_to_512
+
+
+def _format_of(data: bytes) -> str:
+    with Image.open(io.BytesIO(data)) as img:
+        return img.format
 
 
 @pytest.fixture
@@ -17,6 +30,40 @@ def sticker() -> np.ndarray:
     rgba = np.zeros((120, 80, 4), dtype=np.uint8)
     rgba[20:100, 20:60] = [200, 30, 30, 255]
     return rgba
+
+
+def test_whatsapp_profile_is_512_webp_q80(sticker):
+    # The single source of truth, pinned as data: changing the WhatsApp spec
+    # must be a deliberate one-line edit to _PROFILES, caught here.
+    profile = profile_for(ExportFormat.WHATSAPP_WEBP)
+    canvas = profile.resize(np.zeros((120, 80, 4), dtype=np.uint8))
+    assert canvas.shape == (512, 512, 4)         # the 512×512 WhatsApp canvas
+    by_encoder = profile.encoder.to_bytes(profile.resize(sticker))
+    assert by_encoder == encode_sticker(sticker, ExportFormat.WHATSAPP_WEBP)
+    # q80 (lossy) must be strictly smaller than the q100 WebP of the same canvas.
+    q100 = profile_for(ExportFormat.WEBP).encoder.to_bytes(resize_to_512(sticker))
+    assert len(by_encoder) < len(q100)
+
+
+def test_desktop_profiles_keep_native_size_and_quality(sticker):
+    sample = np.zeros((120, 80, 4), dtype=np.uint8)
+    png = profile_for(ExportFormat.PNG)
+    webp = profile_for(ExportFormat.WEBP)
+    assert png.resize(sample).shape == (120, 80, 4)   # no resize
+    assert webp.resize(sample).shape == (120, 80, 4)   # no resize
+    # The codec each profile carries lands the right file kind, quality and all.
+    assert _format_of(png.encoder.to_bytes(sticker)) == "PNG"
+    assert _format_of(webp.encoder.to_bytes(sticker)) == "WEBP"
+
+
+def test_encode_sticker_matches_export_bytes(tmp_path, sticker):
+    # encode_sticker() and export_sticker() share _PROFILES, so the bytes the
+    # clipboard advertises are byte-identical to the file the user would save.
+    path = tmp_path / "out.webp"
+    assert export_sticker(sticker, path, ExportFormat.WHATSAPP_WEBP) is True
+    by_hand = encode_sticker(sticker, ExportFormat.WHATSAPP_WEBP)
+    assert by_hand is not None
+    assert by_hand == path.read_bytes()
 
 
 def test_png_writes_lossless_png(tmp_path, sticker):

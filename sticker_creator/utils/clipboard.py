@@ -83,11 +83,19 @@ class ClipboardManager:
         Returns:
             True on success.
         """
-        from sticker_creator.utils.sticker_pipeline import resize_for_whatsapp
-        from sticker_creator.utils.file_io import ImageSaver
+        from sticker_creator.utils.sticker_export import (
+            ExportFormat,
+            encode_sticker,
+            profile_for,
+        )
 
-        # 1. Resize to 512×512 with transparent padding
-        resized = resize_for_whatsapp(image_rgba)
+        # The 512×512 + WebP-quality spec is NOT re-declared here — it comes
+        # from the one export profile, so this clipboard path can never drift
+        # from the file-save path.
+        profile = profile_for(ExportFormat.WHATSAPP_WEBP)
+
+        # 1. Resize to 512×512 with transparent padding (the profile's step)
+        resized = profile.resize(image_rgba)
 
         # 2. Build MIME data with native image (for all apps) + WebP (bonus)
         qimage = imagecodec.to_qimage(resized)  # owns its pixels
@@ -95,8 +103,9 @@ class ClipboardManager:
         mime = QMimeData()
         mime.setImageData(qimage)  # ← standard path — works everywhere
 
-        # Also advertise image/webp for apps that support it natively
-        webp_bytes = ImageSaver.save_webp_bytes(resized, quality=80)
+        # Also advertise image/webp for apps that support it natively — same
+        # encoder + quality as the file export, via the shared profile.
+        webp_bytes = encode_sticker(image_rgba, ExportFormat.WHATSAPP_WEBP)
         if webp_bytes is not None:
             mime.setData("image/webp", QByteArray(webp_bytes))
 

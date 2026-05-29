@@ -58,6 +58,32 @@ class TestClipboardManager:
         assert abs(float(mean_color[1]) - 128) < 5  # G
         assert abs(float(mean_color[2]) - 192) < 5  # B
 
+    def test_whatsapp_copy_uses_shared_export_profile(self, qtbot, rgba_image):
+        """The WhatsApp clipboard copy must use the one export profile.
+
+        It advertises ``image/webp`` bytes that are byte-identical to
+        ``encode_sticker(..., WHATSAPP_WEBP)`` — proving the 512×512 + quality
+        spec comes from the shared table, not a private re-declaration here.
+        """
+        from sticker_creator.utils.clipboard import ClipboardManager
+        from sticker_creator.utils.sticker_export import (
+            ExportFormat,
+            encode_sticker,
+        )
+
+        cm = ClipboardManager()
+        assert cm.copy_as_whatsapp_sticker(rgba_image) is True
+
+        mime = QCoreApplication.instance().clipboard().mimeData(
+            QClipboard.Mode.Clipboard
+        )
+        assert mime.hasFormat("image/webp"), "WhatsApp copy should advertise webp"
+        clipboard_webp = bytes(mime.data("image/webp").data())
+
+        expected = encode_sticker(rgba_image, ExportFormat.WHATSAPP_WEBP)
+        assert expected is not None
+        assert clipboard_webp == expected
+
     def test_clipboard_has_image_png_mime(self, qtbot, rgba_image):
         """Clipboard image can be retrieved via pixmap with alpha preserved."""
         from sticker_creator.utils.clipboard import ClipboardManager

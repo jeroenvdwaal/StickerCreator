@@ -13,8 +13,8 @@ from sticker_creator.utils.sticker_pipeline import (
     auto_border_width,
     build_raw_sticker,
     compose_sticker,
-    resize_for_whatsapp,
 )
+from sticker_creator.utils.sticker_resize import resize_to_512
 
 
 @pytest.fixture
@@ -101,9 +101,9 @@ class TestComposeSticker:
         assert out[:, :, 3].max() == 255
 
 
-class TestResizeForWhatsapp:
+class TestResizeTo512:
     def test_fits_512_canvas(self, image_and_mask):
         image, mask = image_and_mask
         raw = build_raw_sticker(image, mask)
-        out = resize_for_whatsapp(raw)
+        out = resize_to_512(raw)
         assert out.shape == (512, 512, 4)

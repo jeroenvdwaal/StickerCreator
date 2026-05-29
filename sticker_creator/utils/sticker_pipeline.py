@@ -10,8 +10,10 @@ the steps and the rules between them:
 3. ``compose_sticker`` — merge the speech balloon into the silhouette *first*
    (so a single white border later wraps subject and balloon together), then add
    the border. The result is the saved/copied sticker, with no preview background.
-4. ``resize_for_whatsapp`` — fit the finished sticker onto a 512×512 canvas for
-   export/clipboard.
+
+Export-time resizing (the 512×512 WhatsApp canvas) belongs to the export policy
+in :mod:`sticker_creator.utils.sticker_export`, not here; callers that need it
+use :func:`sticker_creator.utils.sticker_resize.resize_to_512` directly.
 
 Preview background flattening stays in :mod:`sticker_creator.utils.sticker_border`
 (``apply_background``) because it is a display concern, not part of the saved
@@ -33,7 +35,7 @@ from sticker_creator.utils.sticker_border import (
     add_white_border,
     extract_sticker,
 )
-from sticker_creator.utils.sticker_resize import ensure_min_size, resize_to_512
+from sticker_creator.utils.sticker_resize import ensure_min_size
 
 # Border thickness as a fraction of the raw sticker's shorter side.
 _BORDER_WIDTH_RATIO = 0.014
@@ -87,8 +89,3 @@ def compose_sticker(raw_sticker: np.ndarray, options: StickerOptions) -> np.ndar
         rgba = add_white_border(rgba, border_width=options.border_width)
 
     return rgba
-
-
-def resize_for_whatsapp(sticker: np.ndarray) -> np.ndarray:
-    """Fit a finished sticker onto a 512×512 transparent canvas for export."""
-    return resize_to_512(sticker)

@@ -2,7 +2,7 @@
 """Generate a sample sticker for the help docs using the in-tree pipeline.
 
 Drives the same StickerPipeline the GUI uses (Segmenter → compose_sticker →
-resize_for_whatsapp), bypassing only the Qt UI shell.
+resize_to_512), bypassing only the Qt UI shell.
 """
 
 from __future__ import annotations
@@ -26,8 +26,8 @@ from sticker_creator.utils.sticker_pipeline import (  # noqa: E402
     StickerOptions,
     build_raw_sticker,
     compose_sticker,
-    resize_for_whatsapp,
 )
+from sticker_creator.utils.sticker_resize import resize_to_512  # noqa: E402
 
 
 SRC = Path("/tmp/random_face.jpg")
@@ -78,7 +78,7 @@ def main() -> int:
     composed = compose_sticker(raw, options)
     print(f"  composed {composed.shape}", flush=True)
     print("resize…", flush=True)
-    final = resize_for_whatsapp(composed)
+    final = resize_to_512(composed)
     print(f"  final {final.shape}", flush=True)
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
