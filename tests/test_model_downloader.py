@@ -117,10 +117,9 @@ class TestModelDownloaderRun:
         mock_response.iter_content.return_value = [b"x" * 1000]
         mock_get.return_value = mock_response
 
-        with patch("sticker_creator.utils.model_downloader.MODEL_DIR", tmp_path):
-            dl = ModelDownloader("sam2.1_hiera_tiny")
-            with qtbot.waitSignal(dl.finished, timeout=2000):
-                dl.run()
+        dl = ModelDownloader("sam2.1_hiera_tiny", model_dir=tmp_path)
+        with qtbot.waitSignal(dl.finished, timeout=2000):
+            dl.run()
 
         mock_get.assert_called_once()
         _call_kwargs = mock_get.call_args.kwargs
@@ -137,13 +136,12 @@ class TestModelDownloaderRun:
         mock_response.iter_content.return_value = [chunk, chunk]
         mock_get.return_value = mock_response
 
-        with patch("sticker_creator.utils.model_downloader.MODEL_DIR", tmp_path):
-            dl = ModelDownloader("sam2.1_hiera_tiny")
-            progress_values: list[int] = []
-            dl.progress.connect(lambda v: progress_values.append(v))
+        dl = ModelDownloader("sam2.1_hiera_tiny", model_dir=tmp_path)
+        progress_values: list[int] = []
+        dl.progress.connect(lambda v: progress_values.append(v))
 
-            with qtbot.waitSignal(dl.finished, timeout=2000):
-                dl.run()
+        with qtbot.waitSignal(dl.finished, timeout=2000):
+            dl.run()
 
         assert 50 in progress_values
         assert 100 in progress_values
@@ -158,10 +156,9 @@ class TestModelDownloaderRun:
         )
         mock_get.return_value = mock_response
 
-        with patch("sticker_creator.utils.model_downloader.MODEL_DIR", tmp_path):
-            dl = ModelDownloader("sam2.1_hiera_tiny")
-            with qtbot.waitSignal(dl.error, timeout=2000) as blocker:
-                dl.run()
+        dl = ModelDownloader("sam2.1_hiera_tiny", model_dir=tmp_path)
+        with qtbot.waitSignal(dl.error, timeout=2000) as blocker:
+            dl.run()
 
         assert "403" in str(blocker.args[0])
 
@@ -170,10 +167,9 @@ class TestModelDownloaderRun:
         """Connection error emits the error signal."""
         mock_get.side_effect = requests.RequestException("Connection refused")
 
-        with patch("sticker_creator.utils.model_downloader.MODEL_DIR", tmp_path):
-            dl = ModelDownloader("sam2.1_hiera_tiny")
-            with qtbot.waitSignal(dl.error, timeout=2000) as blocker:
-                dl.run()
+        dl = ModelDownloader("sam2.1_hiera_tiny", model_dir=tmp_path)
+        with qtbot.waitSignal(dl.error, timeout=2000) as blocker:
+            dl.run()
 
         assert "Connection refused" in str(blocker.args[0])
 
@@ -194,14 +190,13 @@ class TestModelDownloaderRun:
         mock_response.iter_content.side_effect = make_chunks
         mock_get.return_value = mock_response
 
-        with patch("sticker_creator.utils.model_downloader.MODEL_DIR", tmp_path):
-            dl = ModelDownloader("sam2.1_hiera_tiny")
-            finished_called: list[bool] = []
-            error_called: list[bool] = []
-            dl.finished.connect(lambda p: finished_called.append(True))
-            dl.error.connect(lambda m: error_called.append(True))
+        dl = ModelDownloader("sam2.1_hiera_tiny", model_dir=tmp_path)
+        finished_called: list[bool] = []
+        error_called: list[bool] = []
+        dl.finished.connect(lambda p: finished_called.append(True))
+        dl.error.connect(lambda m: error_called.append(True))
 
-            dl.run()
+        dl.run()
 
         assert not finished_called
         assert not error_called
@@ -220,16 +215,15 @@ class TestModelDownloaderRun:
     @patch("sticker_creator.utils.model_downloader.requests.get")
     def test_already_exists_skips_download(self, mock_get, qtbot, tmp_path):
         """If the checkpoint already exists, emit finished without downloading."""
-        with patch("sticker_creator.utils.model_downloader.MODEL_DIR", tmp_path):
-            existing = tmp_path / "sam2.1_hiera_tiny.pt"
-            # Must exceed _MIN_VALID_BYTES (10 MB) to pass the size sanity check
-            existing.write_bytes(b"x" * (10 * 1024 * 1024))
-            dl = ModelDownloader("sam2.1_hiera_tiny")
+        existing = tmp_path / "sam2.1_hiera_tiny.pt"
+        # Must exceed _MIN_VALID_BYTES (10 MB) to pass the size sanity check
+        existing.write_bytes(b"x" * (10 * 1024 * 1024))
+        dl = ModelDownloader("sam2.1_hiera_tiny", model_dir=tmp_path)
 
-            with qtbot.waitSignal(dl.finished, timeout=2000):
-                dl.run()
+        with qtbot.waitSignal(dl.finished, timeout=2000):
+            dl.run()
 
-            mock_get.assert_not_called()
+        mock_get.assert_not_called()
 
     @patch("sticker_creator.utils.model_downloader.requests.get")
     def test_file_write_error_emits_error(self, mock_get, qtbot, tmp_path):
@@ -240,13 +234,12 @@ class TestModelDownloaderRun:
         mock_response.iter_content.return_value = [b"x" * 1000]
         mock_get.return_value = mock_response
 
-        with patch("sticker_creator.utils.model_downloader.MODEL_DIR", tmp_path):
-            dl = ModelDownloader("sam2.1_hiera_tiny")
-            with patch("builtins.open") as mock_open:
-                mock_open.side_effect = OSError("Permission denied")
+        dl = ModelDownloader("sam2.1_hiera_tiny", model_dir=tmp_path)
+        with patch("builtins.open") as mock_open:
+            mock_open.side_effect = OSError("Permission denied")
 
-                with qtbot.waitSignal(dl.error, timeout=2000) as blocker:
-                    dl.run()
+            with qtbot.waitSignal(dl.error, timeout=2000) as blocker:
+                dl.run()
 
         assert "Permission denied" in str(blocker.args[0])
 
@@ -269,20 +262,19 @@ class TestModelDownloaderThreading:
         mock_response.iter_content.return_value = [chunk, chunk]
         mock_get.return_value = mock_response
 
-        with patch("sticker_creator.utils.model_downloader.MODEL_DIR", tmp_path):
-            dl = ModelDownloader("sam2.1_hiera_tiny")
-            thread = QThread()
-            dl.moveToThread(thread)
+        dl = ModelDownloader("sam2.1_hiera_tiny", model_dir=tmp_path)
+        thread = QThread()
+        dl.moveToThread(thread)
 
-            results: list[str] = []
-            dl.finished.connect(lambda p: results.append("finished"))
+        results: list[str] = []
+        dl.finished.connect(lambda p: results.append("finished"))
 
-            thread.started.connect(dl.run)
-            thread.finished.connect(thread.deleteLater)
+        thread.started.connect(dl.run)
+        thread.finished.connect(thread.deleteLater)
 
-            with qtbot.waitSignal(dl.finished, timeout=5000):
-                thread.start()
+        with qtbot.waitSignal(dl.finished, timeout=5000):
+            thread.start()
 
-            thread.quit()
-            thread.wait(2000)
-            assert "finished" in results
+        thread.quit()
+        thread.wait(2000)
+        assert "finished" in results
