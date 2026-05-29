@@ -51,6 +51,39 @@ def test_click_runs_segmenter_and_produces_sticker(
         segmenter.shutdown()
 
 
+def test_round_emits_busy_then_finished_with_elapsed(
+    qtbot, model_dir, fake_settings, image_and_mask  # noqa: F811
+):
+    """The workflow owns the round: busy True around the segment, busy False
+    when it returns, and an elapsed time reported from an injected clock."""
+    image, mask = image_and_mask
+    session = StickerSession()
+    segmenter = Segmenter(engine=FakeEngine(model_dir, mask=mask))
+    # Injected clock: first read (round start) → 10.0, next (mask) → 10.5, so
+    # the round reports exactly 0.5s without depending on the wall clock.
+    ticks = iter([10.0, 10.5])
+    workflow = StickerWorkflow(session, segmenter, clock=lambda: next(ticks))
+    busy_states: list[bool] = []
+    elapsed: list[float] = []
+    workflow.busy_changed.connect(busy_states.append)
+    workflow.segmentation_finished.connect(elapsed.append)
+    try:
+        with qtbot.waitSignal(segmenter.model_loaded, timeout=2000):
+            segmenter.load_model("sam2.1_hiera_tiny")
+
+        session.set_image(image)
+        # The round ends with processing_finished (busy False), which arrives
+        # over the thread after mask_ready (segmentation_finished). Wait on the
+        # last event so both have been delivered before asserting.
+        with qtbot.waitSignal(segmenter.processing_finished, timeout=2000):
+            session.add_prompt(150, 150, session.POSITIVE)
+
+        assert busy_states == [True, False]
+        assert elapsed == [0.5]
+    finally:
+        segmenter.shutdown()
+
+
 def test_click_without_model_signals_model_required(
     qtbot, model_dir, fake_settings, image_and_mask  # noqa: F811
 ):
@@ -61,6 +94,8 @@ def test_click_without_model_signals_model_required(
     try:
         prompted = []
         workflow.model_required.connect(lambda: prompted.append(True))
+        busy_states: list[bool] = []
+        workflow.busy_changed.connect(busy_states.append)
         segment_calls = []
         segmenter._segment_requested.connect(lambda *a: segment_calls.append(a))
 
@@ -69,6 +104,7 @@ def test_click_without_model_signals_model_required(
 
         assert prompted == [True]      # the no-model prompt fired
         assert segment_calls == []     # nothing dispatched to the segmenter
+        assert busy_states == []       # gated out — no round, no busy toggle
         assert session.has_sticker is False
     finally:
         segmenter.shutdown()

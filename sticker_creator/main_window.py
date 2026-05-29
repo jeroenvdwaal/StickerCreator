@@ -8,7 +8,6 @@ current sticker. No explicit "confirm" step, no step indicator.
 from __future__ import annotations
 
 import re
-import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QSize, Slot
@@ -79,7 +78,6 @@ class MainWindow(QMainWindow):
 
         # Workflow state lives in the session; the window owns only UI-local state.
         self.session = StickerSession(self)
-        self._seg_start_time: float | None = None
         self._welcome_shown: bool = False
 
         # Services
@@ -87,8 +85,9 @@ class MainWindow(QMainWindow):
         self.image_loader = ImageLoader()
         self.clipboard_manager = ClipboardManager()
 
-        # Routes clicks → segment → mask back into the session; the window only
-        # listens for the no-model prompt and the UI-local timing/busy concerns.
+        # Owns the segmentation round: routes clicks → segment → mask back into
+        # the session, gates on a loaded model, and tracks busy/elapsed time.
+        # The window only renders its outcomes (prompt, spinner, status text).
         self.workflow = StickerWorkflow(self.session, self.segmenter, self)
 
         # Overlays (must exist before connections — model load may emit early)
@@ -288,9 +287,12 @@ class MainWindow(QMainWindow):
         self.session.border_width_changed.connect(self.inspector.set_border_width)
         self.session.sticker_changed.connect(self._on_session_sticker_changed)
 
-        # Workflow — the session ↔ segmenter routing fires this when a click
-        # arrives with no model loaded.
+        # Workflow — owns the segmentation round. The window only renders its
+        # outcomes: prompt when no model, toggle the busy spinner, show the
+        # round-trip time. No timing math or routing lives here anymore.
         self.workflow.model_required.connect(self._on_model_required)
+        self.workflow.busy_changed.connect(self.image_viewer.set_busy)
+        self.workflow.segmentation_finished.connect(self._on_segmentation_finished)
 
         # Catalog — the single source of truth for model identity + active
         # state. Widgets re-render from these signals instead of the window
@@ -300,12 +302,10 @@ class MainWindow(QMainWindow):
             self._on_active_model_changed
         )
 
-        # Segmenter — UI-local feedback only (routing lives in the workflow).
+        # Segmenter — model-load feedback only; the segmentation round (busy,
+        # timing, mask routing) is the workflow's concern, above.
         self.segmenter.model_loaded.connect(self._on_model_loaded)
         self.segmenter.model_error.connect(self._on_model_error)
-        self.segmenter.mask_ready.connect(self._on_mask_ready)
-        self.segmenter.processing_started.connect(self._on_seg_started)
-        self.segmenter.processing_finished.connect(self._on_seg_finished)
 
         # Image viewer — raw view intents drive the session's workflow.
         self.image_viewer.point_clicked.connect(self.session.add_prompt)
@@ -380,23 +380,10 @@ class MainWindow(QMainWindow):
         """A click arrived with no model loaded; prompt for one."""
         self._status.showMessage("A segmentation model is required.", 4000)
 
-    @Slot(object)
-    def _on_mask_ready(self, _mask: object) -> None:
-        # The workflow feeds the mask into the session; the window only reports
-        # the round-trip time.
-        if self._seg_start_time is not None:
-            elapsed = time.time() - self._seg_start_time
-            self._status.showMessage(f"Segmented in {elapsed:.2f}s", 3000)
-            self._seg_start_time = None
-
-    @Slot()
-    def _on_seg_started(self) -> None:
-        self._seg_start_time = time.time()
-        self.image_viewer.set_busy(True)
-
-    @Slot()
-    def _on_seg_finished(self) -> None:
-        self.image_viewer.set_busy(False)
+    @Slot(float)
+    def _on_segmentation_finished(self, elapsed: float) -> None:
+        """A round finished; the workflow timed it — just show the result."""
+        self._status.showMessage(f"Segmented in {elapsed:.2f}s", 3000)
 
     # ── Model events ───────────────────────────────────────────────────────
 
