@@ -5,11 +5,14 @@ The mask → raw → border path is Qt-free; these run without a QMainWindow. Th
 compose step needs a QGuiApplication.
 """
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 from sticker_creator.session import StickerSession
 from sticker_creator.utils.sticker_border import BACKGROUND_TRANSPARENT
+from sticker_creator.utils.sticker_pipeline import StickerOptions
 
 
 @pytest.fixture
@@ -89,30 +92,33 @@ class TestMask:
 
 
 class TestOptions:
-    def test_border_width_recomposes_only_when_enabled(self, session, image_and_mask):
+    def test_options_recompose_through_border_toggle(self, session, image_and_mask):
         image, mask = image_and_mask
         session.set_image(image)
         session.set_mask(mask)
-        session.set_border_enabled(False)
+        base = session._options
+        session.set_options(replace(base, border_enabled=False))
         stickers = _collect(session.sticker_changed)
-        session.set_border_width(20)
-        assert stickers == []                       # disabled → no recompose
-        session.set_border_enabled(True)
+        # Every set_options bundle recomposes — that is the production path.
+        session.set_options(replace(base, border_enabled=False, border_width=20))
         assert stickers[-1] is not None
+        session.set_options(replace(base, border_enabled=True, border_width=20))
+        assert stickers[-1] is not None
+        assert len(stickers) == 2                    # one recompose per bundle
 
     def test_background_does_not_change_saved_sticker(self, session, image_and_mask):
         image, mask = image_and_mask
         session.set_image(image)
         session.set_mask(mask)
         saved_before = session.current_sticker.copy()
-        session.set_background("white")
+        session.set_options(replace(session._options, background="white"))
         # Preview background is display-only; the saved sticker is unchanged.
         assert np.array_equal(session.current_sticker, saved_before)
 
     def test_options_before_mask_do_not_emit_sticker(self, session):
         stickers = _collect(session.sticker_changed)
-        session.set_balloon_text("hi")
-        session.set_background("black")
+        session.set_options(StickerOptions(balloon_text="hi"))
+        session.set_options(StickerOptions(background="black"))
         assert all(s is None for s in stickers)
 
 
@@ -170,7 +176,7 @@ class TestActionState:
         seen = self._states(session)
         # A background change recomposes the sticker but does not change the
         # (has_points, has_sticker) flags — no spurious emission.
-        session.set_background("white")
+        session.set_options(replace(session._options, background="white"))
         assert seen == []
 
 

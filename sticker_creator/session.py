@@ -213,30 +213,8 @@ class StickerSession(QObject):
         """Replace the whole compose-option bundle and re-derive the sticker.
 
         The single entry point the inspector drives — one signal, one currency.
-        The granular setters below remain for headless/test convenience.
         """
         self._options = options
-        self._recompose()
-
-    def set_border_enabled(self, enabled: bool) -> None:
-        self._options = replace(self._options, border_enabled=enabled)
-        self._recompose()
-
-    def set_border_width(self, width: int) -> None:
-        self._options = replace(self._options, border_width=width)
-        if self._options.border_enabled:
-            self._recompose()
-
-    def set_background(self, color: str) -> None:
-        self._options = replace(self._options, background=color)
-        self._recompose()
-
-    def set_balloon_text(self, text: str) -> None:
-        self._options = replace(self._options, balloon_text=text)
-        self._recompose()
-
-    def set_balloon_style(self, style: str) -> None:
-        self._options = replace(self._options, balloon_style=style)
         self._recompose()
 
     # ── Compose ──────────────────────────────────────────────────────────────
