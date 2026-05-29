@@ -116,6 +116,64 @@ class TestOptions:
         assert all(s is None for s in stickers)
 
 
+class TestActionState:
+    """action_state_changed is the single push source for UI enablement.
+
+    Payload is ``(has_prompt_points, has_sticker)``; it fires only on a real
+    transition so the window can drive undo/clear/save/copy from it without
+    ever re-querying the session.
+    """
+
+    def _states(self, session):
+        seen = []
+        session.action_state_changed.connect(lambda p, s: seen.append((p, s)))
+        return seen
+
+    def test_first_point_enables_point_actions(self, session, image_and_mask):
+        image, _ = image_and_mask
+        session.set_image(image)
+        seen = self._states(session)
+        session.add_prompt(120, 120, session.POSITIVE)
+        assert seen[-1] == (True, False)
+
+    def test_mask_enables_sticker_actions(self, session, image_and_mask):
+        image, mask = image_and_mask
+        session.set_image(image)
+        session.add_prompt(120, 120, session.POSITIVE)
+        seen = self._states(session)
+        session.set_mask(mask)
+        assert seen[-1] == (True, True)
+
+    def test_clear_prompts_disables_everything(self, session, image_and_mask):
+        image, mask = image_and_mask
+        session.set_image(image)
+        session.add_prompt(120, 120, session.POSITIVE)
+        session.set_mask(mask)
+        seen = self._states(session)
+        session.clear_prompts()
+        assert seen[-1] == (False, False)
+
+    def test_undo_last_point_disables_everything(self, session, image_and_mask):
+        image, mask = image_and_mask
+        session.set_image(image)
+        session.add_prompt(120, 120, session.POSITIVE)
+        session.set_mask(mask)
+        seen = self._states(session)
+        session.undo_prompt()
+        assert seen[-1] == (False, False)
+
+    def test_only_fires_on_transition(self, session, image_and_mask):
+        image, mask = image_and_mask
+        session.set_image(image)
+        session.add_prompt(120, 120, session.POSITIVE)
+        session.set_mask(mask)
+        seen = self._states(session)
+        # A background change recomposes the sticker but does not change the
+        # (has_points, has_sticker) flags — no spurious emission.
+        session.set_background("white")
+        assert seen == []
+
+
 class TestPromptOrchestration:
     """The click → segment → mask → compose loop, driven headless.
 

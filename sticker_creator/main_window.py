@@ -280,12 +280,13 @@ class MainWindow(QMainWindow):
     # ── Signal wiring ──────────────────────────────────────────────────────
 
     def _wire_signals(self) -> None:
-        # Session — workflow state drives the widgets through these signals.
-        self.session.image_changed.connect(self._on_session_image_changed)
-        self.session.prompt_points_changed.connect(self._on_session_points_changed)
-        self.session.mask_changed.connect(self.image_viewer.set_mask)
-        self.session.border_width_changed.connect(self.inspector.set_border_width)
-        self.session.sticker_changed.connect(self._on_session_sticker_changed)
+        """The composition root: all signal wiring, grouped by concern.
+
+        View ↔ state wiring (session ↔ widgets) is isolated in
+        :meth:`_connect_session_to_widgets` so it reads as one block, separate
+        from the menu/toolbar/dialog orchestration that follows here.
+        """
+        self._connect_session_to_widgets()
 
         # Workflow — owns the segmentation round. The window only renders its
         # outcomes: prompt when no model, toggle the busy spinner, show the
@@ -307,21 +308,44 @@ class MainWindow(QMainWindow):
         self.segmenter.model_loaded.connect(self._on_model_loaded)
         self.segmenter.model_error.connect(self._on_model_error)
 
-        # Image viewer — raw view intents drive the session's workflow.
-        self.image_viewer.point_clicked.connect(self.session.add_prompt)
-        self.image_viewer.undo_requested.connect(self.session.undo_prompt)
-        self.image_viewer.clear_requested.connect(self.session.clear_prompts)
-
         # Placeholder (also hosts model setup)
         self.placeholder.open_image_requested.connect(self._on_open_image)
         self.placeholder.paste_image_requested.connect(self._on_paste_image)
         self.placeholder.model_selected.connect(self._on_model_selected)
         self.placeholder.manage_models_requested.connect(self._on_manage_models)
 
-        # Inspector
+        # Inspector save/copy intents (compose options are wired as a pure
+        # relay in _connect_session_to_widgets).
         self.inspector.save_requested.connect(self._on_save_sticker)
         self.inspector.copy_requested.connect(self._on_copy_sticker)
+
+    def _connect_session_to_widgets(self) -> None:
+        """View ↔ state wiring — pure relays, no orchestration here.
+
+        Each connect below is either the session pushing derived state into a
+        widget setter, or a widget pushing a raw view intent straight into the
+        session. The window carries no logic on these paths — keeping them in
+        one named block makes the whole view ↔ state contract readable at once,
+        and the few connects that *do* need a window slot (image swap, action
+        enablement) stay visibly separate.
+        """
+        # Session → widgets (state out).
+        self.session.mask_changed.connect(self.image_viewer.set_mask)
+        self.session.prompt_points_changed.connect(self.image_viewer.set_points)
+        self.session.border_width_changed.connect(self.inspector.set_border_width)
+        self.session.sticker_changed.connect(self.inspector.set_sticker)
+
+        # Widgets → session (raw view intents in).
+        self.image_viewer.point_clicked.connect(self.session.add_prompt)
+        self.image_viewer.undo_requested.connect(self.session.undo_prompt)
+        self.image_viewer.clear_requested.connect(self.session.clear_prompts)
         self.inspector.options_changed.connect(self.session.set_options)
+
+        # Window slots — these need real presentation logic, not a relay:
+        # an image swap flips the stacked view + clears alerts, and action
+        # enablement is pushed wholesale from one session signal.
+        self.session.image_changed.connect(self._on_session_image_changed)
+        self.session.action_state_changed.connect(self._on_action_state_changed)
 
     # ── Image loading ──────────────────────────────────────────────────────
 
@@ -362,16 +386,6 @@ class MainWindow(QMainWindow):
         self._stack.setCurrentIndex(1)
         self.image_viewer.set_image(image)  # toolstrip enable + mode switch happens inside
         self.inspector.dismiss_alert()
-
-    @Slot(object)
-    def _on_session_points_changed(self, points: list[dict]) -> None:
-        self.image_viewer.set_points(points)
-        self._refresh_action_state()
-
-    @Slot(object)
-    def _on_session_sticker_changed(self, preview) -> None:
-        self.inspector.set_sticker(preview)
-        self._refresh_action_state()
 
     # ── Segmentation events ────────────────────────────────────────────────
 
@@ -506,11 +520,15 @@ class MainWindow(QMainWindow):
 
     # ── Action enablement ──────────────────────────────────────────────────
 
-    def _refresh_action_state(self) -> None:
-        has_image = self.session.current_image is not None
-        has_points = has_image and self.session.has_prompt_points
-        has_sticker = self.session.has_sticker
+    @Slot(bool, bool)
+    def _on_action_state_changed(self, has_points: bool, has_sticker: bool) -> None:
+        """Enable/disable actions straight from the session's pushed state.
 
+        The session is the single source: it announces (has_prompt_points,
+        has_sticker) whenever either transitions, so the window never re-reads
+        session properties to derive enablement. (Prompt points can't exist
+        without a loaded image, so has_points already implies an image.)
+        """
         self._undo_action.setEnabled(has_points)
         self._clear_action.setEnabled(has_points)
         self._save_action.setEnabled(has_sticker)

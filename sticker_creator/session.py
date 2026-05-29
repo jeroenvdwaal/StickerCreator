@@ -47,6 +47,11 @@ class StickerSession(QObject):
         segment_requested(object, object): ``(image, points)`` — a request for
             the window to run the segmenter; the resulting mask comes back via
             :meth:`set_mask`.
+        action_state_changed(bool, bool): ``(has_prompt_points, has_sticker)`` —
+            the single push source for UI action enablement. Fires whenever
+            either flag transitions, so the window can enable/disable
+            undo/clear/save/copy directly from the payload instead of
+            re-querying session properties after every other signal.
     """
 
     # Prompt-point labels (mirror the viewer's POSITIVE/NEGATIVE).
@@ -59,6 +64,7 @@ class StickerSession(QObject):
     sticker_changed = Signal(object)
     prompt_points_changed = Signal(object)
     segment_requested = Signal(object, object)
+    action_state_changed = Signal(bool, bool)
 
     def __init__(self, parent: QObject | None = None):
         super().__init__(parent)
@@ -71,6 +77,10 @@ class StickerSession(QObject):
 
         # The single currency for everything the user controls about composition.
         self._options = StickerOptions()
+
+        # Last announced action-relevant state, so action_state_changed only
+        # fires on a real transition rather than on every internal recompose.
+        self._action_state: tuple[bool, bool] = (False, False)
 
     # ── Queries ──────────────────────────────────────────────────────────────
 
@@ -103,6 +113,18 @@ class StickerSession(QObject):
     def has_prompt_points(self) -> bool:
         return bool(self._points)
 
+    def _announce_action_state(self) -> None:
+        """Push action-relevant state out, but only when it actually changed.
+
+        The window enables/disables undo/clear/save/copy straight from this
+        signal's payload — it never re-reads :attr:`has_prompt_points` /
+        :attr:`has_sticker` to derive enablement.
+        """
+        state = (self.has_prompt_points, self.has_sticker)
+        if state != self._action_state:
+            self._action_state = state
+            self.action_state_changed.emit(*state)
+
     # ── Prompt points + segmentation orchestration ───────────────────────────
 
     def add_prompt(self, x: int, y: int, label: int) -> None:
@@ -114,6 +136,7 @@ class StickerSession(QObject):
             return
         self._points.append({"x": x, "y": y, "label": label})
         self.prompt_points_changed.emit(self.prompt_points())
+        self._announce_action_state()
         self._request_segmentation()
 
     def undo_prompt(self) -> None:
@@ -127,8 +150,9 @@ class StickerSession(QObject):
         self._points.pop()
         self.prompt_points_changed.emit(self.prompt_points())
         if not self._points:
-            self.clear_derived()
+            self.clear_derived()  # announces action state on its own
             return
+        self._announce_action_state()
         self._request_segmentation()
 
     def clear_prompts(self) -> None:
@@ -137,7 +161,7 @@ class StickerSession(QObject):
             return
         self._points.clear()
         self.prompt_points_changed.emit(self.prompt_points())
-        self.clear_derived()
+        self.clear_derived()  # announces action state on its own
 
     def _request_segmentation(self) -> None:
         if self._image is None or not self._points:
@@ -156,6 +180,7 @@ class StickerSession(QObject):
         self.prompt_points_changed.emit(self.prompt_points())
         self.mask_changed.emit(None)
         self.sticker_changed.emit(None)
+        self._announce_action_state()
 
     def set_mask(self, mask: np.ndarray) -> None:
         """Accept a fresh segmentation mask and re-derive the sticker."""
@@ -175,6 +200,7 @@ class StickerSession(QObject):
         self._clear_derived_state()
         self.mask_changed.emit(None)
         self.sticker_changed.emit(None)
+        self._announce_action_state()
 
     def _clear_derived_state(self) -> None:
         self._mask = None
@@ -220,8 +246,10 @@ class StickerSession(QObject):
         if self._raw_sticker is None:
             self._current_sticker = None
             self.sticker_changed.emit(None)
+            self._announce_action_state()
             return
         self._current_sticker = self._raw_sticker.compose(self._options).array
         self.sticker_changed.emit(
             apply_background(self._current_sticker, self._options.background)
         )
+        self._announce_action_state()
