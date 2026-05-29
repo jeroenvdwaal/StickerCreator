@@ -156,16 +156,14 @@ def add_white_border(rgba: np.ndarray, border_width: int = _DEFAULT_BORDER_WIDTH
     return result
 
 
-def extract_sticker(
-    image: np.ndarray,
-    mask: np.ndarray,
-    border_enabled: bool = True,
-    border_width: int = _DEFAULT_BORDER_WIDTH,
-) -> np.ndarray:
-    """Extract a sticker from an image and mask, optionally adding a white border.
+def compose_cropped_rgba(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Compose an RGBA cut-out from *image* + *mask*, cropped to the mask bbox.
 
-    Compose RGBA from image + mask, crop to the mask bounding box, then
-    optionally add a white border.
+    This is the border-free half of sticker extraction: it composes the RGBA
+    silhouette (the mask becomes the alpha channel) and crops to the mask's
+    tight bounding box. Adding a white border is a *separate* concern handled by
+    :func:`add_white_border`; this function never touches the border so the two
+    operations can be composed explicitly by the pipeline.
 
     Parameters
     ----------
@@ -173,19 +171,16 @@ def extract_sticker(
         H×W×3 (RGB) or H×W×4 (RGBA) uint8 image.
     mask : np.ndarray
         H×W uint8 or bool binary mask.
-    border_enabled : bool
-        Whether to add a white border (default True).
-    border_width : int
-        Width of the border in pixels (default 7).
 
     Returns
     -------
     np.ndarray
-        H×W×4 RGBA sticker array.
+        H×W×4 RGBA array cropped to the mask bounding box (an empty mask
+        returns the full-frame composite unchanged).
     """
     h, w = image.shape[:2]
 
-    # Compose RGBA
+    # Compose RGBA — the mask drives the alpha channel.
     if image.shape[2] == 3:
         rgba = np.zeros((h, w, 4), dtype=np.uint8)
         rgba[:, :, :3] = image
@@ -194,24 +189,11 @@ def extract_sticker(
         rgba = image.copy()
         rgba[:, :, 3] = (mask > 0).astype(np.uint8) * 255
 
-    # Crop to mask bounding box
+    # Crop to mask bounding box.
     ys, xs = np.where(mask > 0)
     if len(xs) > 0 and len(ys) > 0:
         x1, x2 = xs.min(), xs.max() + 1
         y1, y2 = ys.min(), ys.max() + 1
-
-        # When border is enabled, expand the crop so the border has room
-        # to appear even on edges that touch the original crop boundary.
-        if border_enabled and border_width > 0:
-            x1 = max(0, x1 - border_width)
-            x2 = min(w, x2 + border_width)
-            y1 = max(0, y1 - border_width)
-            y2 = min(h, y2 + border_width)
-
         rgba = rgba[y1:y2, x1:x2].copy()
-
-    # Add border if enabled
-    if border_enabled:
-        rgba = add_white_border(rgba, border_width=border_width)
 
     return rgba

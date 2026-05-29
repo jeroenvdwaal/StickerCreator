@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate a sample sticker for the help docs using the in-tree pipeline.
 
-Drives the same StickerPipeline the GUI uses (Segmenter → compose_sticker →
+Drives the same sticker pipeline the GUI uses (Segmenter → RawSticker.compose →
 resize_to_512), bypassing only the Qt UI shell.
 """
 
@@ -23,9 +23,8 @@ from sticker_creator.segmentation.segmenter import SegmenterWorker  # noqa: E402
 from sticker_creator.utils.balloon_renderer import STYLE_AUTO  # noqa: E402
 from sticker_creator.utils.file_io import ImageLoader, ImageSaver  # noqa: E402
 from sticker_creator.utils.sticker_pipeline import (  # noqa: E402
+    RawSticker,
     StickerOptions,
-    build_raw_sticker,
-    compose_sticker,
 )
 from sticker_creator.utils.sticker_resize import resize_to_512  # noqa: E402
 
@@ -68,14 +67,14 @@ def main() -> int:
     print(f"mask coverage: {(mask > 0).mean() * 100:.1f}%")
 
     print("build raw sticker…", flush=True)
-    raw = build_raw_sticker(image, mask)
-    print(f"  raw {raw.shape}", flush=True)
+    raw = RawSticker.from_mask(image, mask)
+    print(f"  raw {raw.array.shape}", flush=True)
     print("compose (balloon + border)…", flush=True)
     options = StickerOptions(
         border_enabled=True, border_width=7,
         balloon_text=BALLOON_TEXT, balloon_style=STYLE_AUTO,
     )
-    composed = compose_sticker(raw, options)
+    composed = raw.compose(options).array
     print(f"  composed {composed.shape}", flush=True)
     print("resize…", flush=True)
     final = resize_to_512(composed)

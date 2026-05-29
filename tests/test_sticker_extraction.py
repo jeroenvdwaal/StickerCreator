@@ -2,16 +2,42 @@
 
 import numpy as np
 
-from sticker_creator.utils.sticker_border import extract_sticker
+from sticker_creator.utils.sticker_border import (
+    add_white_border,
+    compose_cropped_rgba,
+)
 
 
 def _extract_sticker(mask: np.ndarray, image: np.ndarray) -> np.ndarray:
-    """Border-free extraction via the real ``extract_sticker``.
+    """Border-free extraction via the de-conflated primitive.
 
     Thin adapter that flips the argument order so the existing call sites read
-    ``_extract_sticker(mask, image)``; the logic under test is the production one.
+    ``_extract_sticker(mask, image)``; the logic under test is the production
+    ``compose_cropped_rgba``.
     """
-    return extract_sticker(image, mask, border_enabled=False)
+    return compose_cropped_rgba(image, mask)
+
+
+class TestComposeCroppedRgba:
+    """The de-conflated compose-RGBA-and-crop primitive (no border concern)."""
+
+    def test_composes_and_crops_without_border(self, rgb_image, binary_mask):
+        result = compose_cropped_rgba(rgb_image, binary_mask)
+        assert result.shape == (40, 40, 4)  # cropped to the mask bbox
+        assert np.all(result[:, :, 3] == 255)
+
+    def test_matches_adapter(self, rgb_image, binary_mask):
+        # The border-free adapter is exactly this primitive (flipped args).
+        primitive = compose_cropped_rgba(rgb_image, binary_mask)
+        via_adapter = _extract_sticker(binary_mask, rgb_image)
+        np.testing.assert_array_equal(primitive, via_adapter)
+
+    def test_never_adds_border_pixels(self, rgb_image):
+        # A mask touching the image edge: the primitive does NOT expand or pad.
+        mask = np.zeros((100, 100), dtype=np.uint8)
+        mask[0:30, 0:30] = 1
+        result = compose_cropped_rgba(rgb_image, mask)
+        assert result.shape[:2] == (30, 30)  # tight bbox, no border room added
 
 
 class TestStickerExtraction:
@@ -100,10 +126,8 @@ class TestWhiteBorder:
 
     def test_add_white_border_adds_pixels(self, rgb_image):
         """Border adds white opaque pixels around the mask edge."""
-        from sticker_creator.utils.sticker_border import add_white_border, extract_sticker
-
         mask = self._make_circle_mask()
-        rgba = extract_sticker(rgb_image, mask, border_enabled=False)
+        rgba = compose_cropped_rgba(rgb_image, mask)
         bordered = add_white_border(rgba, border_width=2)
 
         # Bordered version is larger (padded by border_width) and has
@@ -114,30 +138,25 @@ class TestWhiteBorder:
 
     def test_border_width_zero_is_noop(self, rgb_image):
         """border_width=0 returns a copy without modifications."""
-        from sticker_creator.utils.sticker_border import add_white_border, extract_sticker
-
         mask = self._make_circle_mask()
-        rgba = extract_sticker(rgb_image, mask, border_enabled=False)
+        rgba = compose_cropped_rgba(rgb_image, mask)
         result = add_white_border(rgba, border_width=0)
         np.testing.assert_array_equal(result, rgba)
 
-    def test_extract_sticker_respects_border_flag(self, rgb_image):
-        """border_enabled=False produces same result as current logic; enabled adds pixels."""
-        from sticker_creator.utils.sticker_border import extract_sticker
-
+    def test_border_flag_adds_pixels(self, rgb_image):
+        """Adding a border yields at least as many opaque pixels as no border."""
         mask = self._make_circle_mask()
-        no_border = extract_sticker(rgb_image, mask, border_enabled=False)
-        with_border = extract_sticker(rgb_image, mask, border_enabled=True)
+        no_border = compose_cropped_rgba(rgb_image, mask)
+        with_border = add_white_border(no_border, border_width=2)
 
         assert np.count_nonzero(with_border[:, :, 3]) >= np.count_nonzero(no_border[:, :, 3])
 
     def test_border_width_parameter(self, rgb_image):
         """Larger border_width adds more pixels than smaller width."""
-        from sticker_creator.utils.sticker_border import extract_sticker
-
         mask = self._make_circle_mask()
-        w1 = extract_sticker(rgb_image, mask, border_enabled=True, border_width=1)
-        w3 = extract_sticker(rgb_image, mask, border_enabled=True, border_width=3)
+        rgba = compose_cropped_rgba(rgb_image, mask)
+        w1 = add_white_border(rgba, border_width=1)
+        w3 = add_white_border(rgba, border_width=3)
 
         assert np.count_nonzero(w3[:, :, 3]) >= np.count_nonzero(w1[:, :, 3])
 
@@ -152,10 +171,8 @@ class TestWhiteBorder:
           sticker colour toward (255, 255, 255), eliminating the hard
           colour step that causes visible pixelation.
         """
-        from sticker_creator.utils.sticker_border import add_white_border, extract_sticker
-
         mask = self._make_circle_mask()
-        rgba = extract_sticker(rgb_image, mask, border_enabled=False)
+        rgba = compose_cropped_rgba(rgb_image, mask)
         bordered = add_white_border(rgba, border_width=2)
 
         # bordered is larger due to padding; compare the centred overlap
@@ -179,14 +196,12 @@ class TestWhiteBorder:
         missing on sticker edges that coincided with the original image edge
         (because the tight crop left no room for the dilation to expand).
         """
-        from sticker_creator.utils.sticker_border import extract_sticker
-
         h, w = 100, 100
         mask = np.zeros((h, w), dtype=np.uint8)
         mask[0:30, 0:30] = 1  # touches top and left edges of original image
 
-        no_border = extract_sticker(rgb_image, mask, border_enabled=False)
-        bordered = extract_sticker(rgb_image, mask, border_enabled=True)
+        no_border = compose_cropped_rgba(rgb_image, mask)
+        bordered = add_white_border(no_border, border_width=2)
 
         # 1. Bordered result has more opaque pixels (border was added)
         assert np.count_nonzero(bordered[:, :, 3]) > np.count_nonzero(

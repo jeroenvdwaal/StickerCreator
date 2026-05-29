@@ -29,12 +29,7 @@ import numpy as np
 from PySide6.QtCore import QObject, Signal
 
 from sticker_creator.utils.sticker_border import apply_background
-from sticker_creator.utils.sticker_pipeline import (
-    StickerOptions,
-    auto_border_width,
-    build_raw_sticker,
-    compose_sticker,
-)
+from sticker_creator.utils.sticker_pipeline import RawSticker, StickerOptions
 
 
 class StickerSession(QObject):
@@ -71,7 +66,7 @@ class StickerSession(QObject):
         self._image_path: str | None = None
         self._points: list[dict] = []
         self._mask: np.ndarray | None = None
-        self._raw_sticker: np.ndarray | None = None
+        self._raw_sticker: RawSticker | None = None
         self._current_sticker: np.ndarray | None = None
 
         # The single currency for everything the user controls about composition.
@@ -167,9 +162,9 @@ class StickerSession(QObject):
         if self._image is None:
             return
         self._mask = mask
-        self._raw_sticker = build_raw_sticker(self._image, mask)
+        self._raw_sticker = RawSticker.from_mask(self._image, mask)
         self._options = replace(
-            self._options, border_width=auto_border_width(self._raw_sticker)
+            self._options, border_width=self._raw_sticker.auto_border_width()
         )
         self.border_width_changed.emit(self._options.border_width)
         self.mask_changed.emit(mask)
@@ -226,7 +221,7 @@ class StickerSession(QObject):
             self._current_sticker = None
             self.sticker_changed.emit(None)
             return
-        self._current_sticker = compose_sticker(self._raw_sticker, self._options)
+        self._current_sticker = self._raw_sticker.compose(self._options).array
         self.sticker_changed.emit(
             apply_background(self._current_sticker, self._options.background)
         )
