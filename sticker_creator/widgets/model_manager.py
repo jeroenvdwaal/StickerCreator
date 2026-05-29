@@ -8,7 +8,7 @@ Each card downloads in its own ``QThread`` with inline progress, can be deleted
 
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Qt, Signal, Slot
+from PySide6.QtCore import Qt, Slot
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QDialogButtonBox,
@@ -24,13 +24,8 @@ from PySide6.QtWidgets import (
 )
 
 from sticker_creator.segmentation.model_catalog import ModelInfo
+from sticker_creator.segmentation.model_installer import ModelInstaller
 from sticker_creator.segmentation.segmenter import Segmenter
-from sticker_creator.utils.model_downloader import ModelDownloader
-from sticker_creator.utils.worker_thread import WorkerThread
-
-
-# Maximum simultaneous downloads allowed
-_MAX_CONCURRENT_DOWNLOADS = 3
 
 
 def _themed(*names: str) -> QIcon:
@@ -42,62 +37,25 @@ def _themed(*names: str) -> QIcon:
     return QIcon()
 
 
-class _DownloadHandle(QObject):
-    """Tracks an active download for one model row.
-
-    Owns the ``ModelDownloader``, its ``QThread``, and forwards signals
-    to the dialog so the UI can update the corresponding row.
-    """
-
-    progress = Signal(str, int)       # model_name, percentage
-    finished = Signal(str, object)    # model_name, Path
-    error = Signal(str, str)          # model_name, error_message
-
-    def __init__(self, model_name: str, parent: QObject | None = None):
-        super().__init__(parent)
-        self.model_name = model_name
-        self._downloader = ModelDownloader(model_name)
-        self._runner = WorkerThread(self._downloader)
-
-        # Forward signals
-        self._downloader.progress.connect(self._on_progress)
-        self._downloader.finished.connect(self._on_finished)
-        self._downloader.error.connect(self._on_error)
-
-    def start(self) -> None:
-        """Begin the download in the background thread."""
-        self._runner.start(on_started=self._downloader.run)
-
-    def abort(self) -> None:
-        """Cancel the download and clean up the thread."""
-        self._downloader.abort()
-        self._runner.stop()
-
-    @Slot(int)
-    def _on_progress(self, pct: int) -> None:
-        self.progress.emit(self.model_name, pct)
-
-    @Slot(object)
-    def _on_finished(self, path: object) -> None:
-        self.finished.emit(self.model_name, path)
-        self._runner.stop()
-
-    @Slot(str)
-    def _on_error(self, msg: str) -> None:
-        self.error.emit(self.model_name, msg)
-        self._runner.stop()
-
-
 class ModelManager(QDialog):
     """Dialog for managing SAM 2 model checkpoints.
 
-    Drives the segmenter's :class:`ModelCatalog` to list models, trigger
-    downloads, delete checkpoints, and switch the active model. The catalog's
-    own ``models_changed`` / ``active_model_changed`` signals re-render the
-    rest of the app, so this dialog exposes no change signal of its own.
+    A dumb view over :class:`ModelInstaller`: it builds cards from the catalog,
+    relays button clicks into the installer, and re-renders from the installer's
+    signals (``progress`` updates a row's bar; ``finished`` / ``failed`` /
+    ``capacity_reached`` refresh and/or show the inline error bar). All download
+    orchestration — the in-flight set, the concurrency cap, the catalog
+    book-keeping — lives in the installer, not here. The catalog's own
+    ``models_changed`` / ``active_model_changed`` signals re-render the rest of
+    the app, so this dialog exposes no change signal of its own.
     """
 
-    def __init__(self, segmenter: Segmenter, parent: QWidget | None = None):
+    def __init__(
+        self,
+        segmenter: Segmenter,
+        parent: QWidget | None = None,
+        installer: ModelInstaller | None = None,
+    ):
         super().__init__(parent)
         self.setWindowTitle("Manage Models")
         self.setMinimumWidth(640)
@@ -105,8 +63,12 @@ class ModelManager(QDialog):
 
         self._segmenter = segmenter
         self._catalog = segmenter.catalog
-        self._downloads: dict[str, _DownloadHandle] = {}
-        self._active_download_count = 0
+        # The dialog owns its installer by default; tests/wiring may inject one.
+        self._installer = installer or ModelInstaller(self._catalog, self)
+        self._installer.progress.connect(self._on_download_progress)
+        self._installer.finished.connect(self._on_download_finished)
+        self._installer.failed.connect(self._on_download_error)
+        self._installer.capacity_reached.connect(self._on_capacity_reached)
 
         self._build_ui()
         self.refresh()
@@ -214,7 +176,7 @@ class ModelManager(QDialog):
         size = model_info.size
         is_downloaded = model_info.is_downloaded
         is_active = model_info.is_active
-        is_downloading = name in self._downloads
+        is_downloading = self._installer.is_downloading(name)
         title, desc = model_info.label, model_info.description
 
         state = (
@@ -338,43 +300,32 @@ class ModelManager(QDialog):
 
     @Slot(str)
     def _on_download(self, model_name: str) -> None:
-        """Start downloading a model in a background thread."""
-        if model_name in self._downloads:
-            return  # already downloading
-
-        # Enforce concurrency limit.
-        if self._active_download_count >= _MAX_CONCURRENT_DOWNLOADS:
-            self._show_error(
-                f"A maximum of {_MAX_CONCURRENT_DOWNLOADS} downloads can run at "
-                "once. Wait for one to finish before starting another."
-            )
-            return
-
+        """Relay a download request to the installer and re-render on success."""
+        # The installer enforces the cap and emits capacity_reached when full;
+        # we only refresh the cards when the download actually started.
         self._hide_error()
-        handle = _DownloadHandle(model_name, self)
-        handle.progress.connect(self._on_download_progress)
-        handle.finished.connect(self._on_download_finished)
-        handle.error.connect(self._on_download_error)
-
-        self._downloads[model_name] = handle
-        self._active_download_count += 1
-        self.refresh()
-        handle.start()
-
-    @Slot(str)
-    def _on_cancel_download(self, model_name: str) -> None:
-        """Cancel an ongoing download."""
-        handle = self._downloads.pop(model_name, None)
-        if handle is not None:
-            handle.abort()
-            self._active_download_count -= 1
+        if self._installer.start_download(model_name):
             self.refresh()
 
     @Slot(str)
-    def _on_delete(self, model_name: str) -> None:
-        """Delete a downloaded checkpoint file."""
-        self._catalog.delete_model(model_name)
+    def _on_cancel_download(self, model_name: str) -> None:
+        """Cancel an ongoing download via the installer."""
+        self._installer.cancel_download(model_name)
         self.refresh()
+
+    @Slot(str)
+    def _on_delete(self, model_name: str) -> None:
+        """Delete a downloaded checkpoint file via the installer."""
+        self._installer.delete_model(model_name)
+        self.refresh()
+
+    @Slot(int)
+    def _on_capacity_reached(self, max_downloads: int) -> None:
+        """Render the cap message when the installer refuses a new download."""
+        self._show_error(
+            f"A maximum of {max_downloads} downloads can run at "
+            "once. Wait for one to finish before starting another."
+        )
 
     @Slot(str, int)
     def _on_download_progress(self, model_name: str, pct: int) -> None:
@@ -392,17 +343,12 @@ class ModelManager(QDialog):
 
     @Slot(str, object)
     def _on_download_finished(self, model_name: str, path: object) -> None:
-        """Handle a completed download."""
-        self._downloads.pop(model_name, None)
-        self._active_download_count -= 1
-        self._catalog.notify_downloaded()
+        """Re-render once the installer reports a completed download."""
         self.refresh()
 
     @Slot(str, str)
     def _on_download_error(self, model_name: str, error_msg: str) -> None:
-        """Handle a download error."""
-        self._downloads.pop(model_name, None)
-        self._active_download_count -= 1
+        """Show the inline error bar when the installer reports a failure."""
         title = self._catalog.label_for(model_name)
         self._show_error(f"Could not download {title}: {error_msg}")
         self.refresh()
