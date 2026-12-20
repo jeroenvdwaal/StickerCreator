@@ -43,7 +43,19 @@ from sticker_creator.utils.icons import (
     icon_undo,
     icon_clear,
 )
-from sticker_creator.widgets.mask_contours import mask_to_contours
+from sticker_creator.widgets.canvas_tool import (
+    Click,
+    CanvasTool,
+    MODE_PAN,
+    MODE_ADD_POSITIVE,
+    MODE_ADD_NEGATIVE,
+    POSITIVE,
+    NEGATIVE,
+)
+from sticker_creator.widgets.mask_contours import (
+    build_mask_overlay_rgba,
+    mask_to_contours,
+)
 from sticker_creator.widgets.view_transform import ViewTransform
 
 
@@ -125,18 +137,8 @@ class _OverlayGroup(QGraphicsItem):
             w = int(rect.width())
             h = int(rect.height())
 
-            # Create a coloured overlay image sized to the mask
-            orig_h, orig_w = self._mask.shape[:2]
-
-            # Resize mask overlay to match scene dimensions if needed
-            overlay = np.zeros((h, w, 4), dtype=np.uint8)
-
-            # Blue-green tint for selected region
-            selected = self._mask > 0
-            overlay[selected, 0] = 46   # B
-            overlay[selected, 1] = 180  # G
-            overlay[selected, 2] = 247  # R  (BGR for OpenCV is actually RGB here)
-            overlay[selected, 3] = 60   # Alpha — semi-transparent
+            # Build the semi-transparent tint (pure numpy, headless-tested).
+            overlay = build_mask_overlay_rgba(self._mask, w, h)
 
             # Convert to QImage and draw
             qoverlay = QImage(
@@ -198,14 +200,14 @@ class ImageViewer(QWidget):
     undo_requested = Signal()
     clear_requested = Signal()
 
-    # Point roles
-    POSITIVE = 1
-    NEGATIVE = 0
+    # Point roles (mirrored from canvas_tool, the single source of truth).
+    POSITIVE = POSITIVE
+    NEGATIVE = NEGATIVE
 
-    # Annotation modes
-    MODE_PAN = 0
-    MODE_ADD_POSITIVE = 1
-    MODE_ADD_NEGATIVE = 2
+    # Annotation modes (mirrored from canvas_tool).
+    MODE_PAN = MODE_PAN
+    MODE_ADD_POSITIVE = MODE_ADD_POSITIVE
+    MODE_ADD_NEGATIVE = MODE_ADD_NEGATIVE
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -215,8 +217,8 @@ class ImageViewer(QWidget):
         self._mask: np.ndarray | None = None
         self._points: list[dict] = []
 
-        # Mode state
-        self._annotation_mode: int = self.MODE_PAN
+        # Tool state machine: owns the active mode and the click→label rule.
+        self._tool = CanvasTool(self.MODE_PAN)
 
         # Hover preview
         self._hover_pos: tuple[int, int] | None = None  # image coords
@@ -470,17 +472,13 @@ class ImageViewer(QWidget):
     @property
     def annotation_mode(self) -> int:
         """Return the current annotation mode (MODE_PAN, MODE_ADD_POSITIVE, or MODE_ADD_NEGATIVE)."""
-        return self._annotation_mode
+        return self._tool.mode
 
     def set_mode(self, mode: int) -> None:
         """Set the annotation mode and update drag mode, cursor, and toolbar."""
-        if mode not in (self.MODE_PAN, self.MODE_ADD_POSITIVE, self.MODE_ADD_NEGATIVE):
+        if not self._tool.set_mode(mode):
             return
-        self._annotation_mode = mode
-        if mode == self.MODE_PAN:
-            self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-        else:
-            self.view.setDragMode(QGraphicsView.DragMode.NoDrag)
+        self._apply_mode_to_view()
         btn = self._mode_group.button(mode)
         if btn and not btn.isChecked():
             btn.setChecked(True)
@@ -488,13 +486,17 @@ class ImageViewer(QWidget):
         self._clear_hover_preview()
 
     def _on_mode_selected(self, mode_id: int) -> None:
-        self._annotation_mode = mode_id
-        if mode_id == self.MODE_PAN:
+        self._tool.set_mode(mode_id)
+        self._apply_mode_to_view()
+        self._update_cursor()
+        self._clear_hover_preview()
+
+    def _apply_mode_to_view(self) -> None:
+        """Sync the view's drag mode to the tool: hand-drag only while panning."""
+        if self._tool.is_pan():
             self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         else:
             self.view.setDragMode(QGraphicsView.DragMode.NoDrag)
-        self._update_cursor()
-        self._clear_hover_preview()
 
     def _update_undo_clear_buttons(self) -> None:
         n = len(self._points)
@@ -509,7 +511,7 @@ class ImageViewer(QWidget):
 
     def _update_cursor(self) -> None:
         """Update the cursor based on current mode."""
-        if self._annotation_mode == self.MODE_PAN:
+        if self._tool.is_pan():
             self.view.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
         else:
             self.view.setCursor(QCursor(Qt.CursorShape.CrossCursor))
@@ -534,7 +536,8 @@ class ImageViewer(QWidget):
         """Show a ghost circle at the cursor position in Add modes."""
         self._clear_hover_preview()
 
-        if self._annotation_mode == self.MODE_PAN or self._image is None:
+        hover_label = self._tool.hover_label()
+        if hover_label is None or self._image is None:
             return
 
         coords = self.get_image_coordinates(scene_pos)
@@ -545,7 +548,7 @@ class ImageViewer(QWidget):
         self._hover_pos = (x, y)
 
         # Determine colour based on active mode
-        if self._annotation_mode == self.MODE_ADD_POSITIVE:
+        if hover_label == self.POSITIVE:
             color = QColor(76, 175, 80, 100)  # green, semi-transparent
         else:
             color = QColor(244, 67, 54, 100)  # red, semi-transparent
@@ -594,36 +597,17 @@ class ImageViewer(QWidget):
 
                 btn = event.button()
                 mods = event.modifiers()
-
-                # Negative-point shortcut: right-click OR Shift+left-click
-                shift_left = (
-                    btn == Qt.MouseButton.LeftButton
-                    and bool(mods & Qt.KeyboardModifier.ShiftModifier)
+                click = Click(
+                    left=btn == Qt.MouseButton.LeftButton,
+                    right=btn == Qt.MouseButton.RightButton,
+                    shift=bool(mods & Qt.KeyboardModifier.ShiftModifier),
                 )
-                if btn == Qt.MouseButton.RightButton or shift_left:
+                label = self._tool.resolve_click(click)
+                if label is not None:
                     scene_pos = self.view.mapToScene(event.position().toPoint())
                     coords = self.get_image_coordinates(scene_pos)
                     if coords is not None:
                         x, y = coords
-                        self.point_clicked.emit(x, y, self.NEGATIVE)
-                        self._clear_hover_preview()
-                        event.accept()
-                        return True
-
-                # Mode-driven left click
-                if (
-                    btn == Qt.MouseButton.LeftButton
-                    and self._annotation_mode != self.MODE_PAN
-                ):
-                    scene_pos = self.view.mapToScene(event.position().toPoint())
-                    coords = self.get_image_coordinates(scene_pos)
-                    if coords is not None:
-                        x, y = coords
-                        label = (
-                            self.POSITIVE
-                            if self._annotation_mode == self.MODE_ADD_POSITIVE
-                            else self.NEGATIVE
-                        )
                         self.point_clicked.emit(x, y, label)
                         self._clear_hover_preview()
                         event.accept()

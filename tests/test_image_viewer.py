@@ -6,7 +6,10 @@ that only require numpy and OpenCV — no QApplication needed.
 
 import numpy as np
 
-from sticker_creator.widgets.mask_contours import mask_to_contours as _mask_to_contours
+from sticker_creator.widgets.mask_contours import (
+    build_mask_overlay_rgba,
+    mask_to_contours as _mask_to_contours,
+)
 from sticker_creator.widgets.view_transform import ViewTransform
 
 
@@ -82,6 +85,35 @@ class TestContourToPoints:
         points = _contour_to_points(contour)
         assert points[0] == (10.0, 20.0)
         assert points[1] == (30.0, 40.0)
+
+
+class TestBuildMaskOverlayRgba:
+    """Tests for the pure RGBA tint builder used by the mask overlay."""
+
+    def test_shape_matches_requested_size(self):
+        mask = np.zeros((40, 50), dtype=np.uint8)
+        overlay = build_mask_overlay_rgba(mask, width=50, height=40)
+        assert overlay.shape == (40, 50, 4)
+        assert overlay.dtype == np.uint8
+
+    def test_empty_mask_is_fully_transparent(self):
+        mask = np.zeros((20, 20), dtype=np.uint8)
+        overlay = build_mask_overlay_rgba(mask, width=20, height=20)
+        assert not overlay.any()
+
+    def test_selected_pixels_get_tint_and_alpha(self):
+        mask = np.zeros((20, 20), dtype=np.uint8)
+        mask[5:15, 5:15] = 1
+        overlay = build_mask_overlay_rgba(mask, width=20, height=20)
+        # A selected pixel carries the blue tint + semi-transparent alpha.
+        assert tuple(overlay[10, 10]) == (46, 180, 247, 60)
+        # An unselected pixel stays fully transparent.
+        assert tuple(overlay[0, 0]) == (0, 0, 0, 0)
+
+    def test_alpha_is_partial_not_opaque(self):
+        mask = np.ones((10, 10), dtype=np.uint8)
+        overlay = build_mask_overlay_rgba(mask, width=10, height=10)
+        assert 0 < int(overlay[..., 3].max()) < 255
 
 
 class TestViewTransform:

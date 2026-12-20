@@ -29,6 +29,7 @@ from sticker_creator.widgets.sticker_preview import StickerPreview
 from sticker_creator.utils.balloon_renderer import (
     STYLE_AUTO, STYLE_SPEECH, STYLE_THOUGHT, STYLE_SHOUT, STYLE_WHISPER,
 )
+from sticker_creator.utils.composition_state import CompositionState
 from sticker_creator.utils.sticker_border import BACKGROUND_TRANSPARENT
 from sticker_creator.utils.sticker_pipeline import StickerOptions
 
@@ -247,11 +248,11 @@ class InspectorPanel(QWidget):
 
     # ── Slots ───────────────────────────────────────────────────────────────
 
-    def _current_options(self) -> StickerOptions:
-        """Snapshot every control into the single option bundle."""
+    def _composition_state(self) -> CompositionState:
+        """Snapshot every control into the headless form-state."""
         style_btn = self._style_group.checkedButton()
         bg_btn = self._bg_group.checkedButton()
-        return StickerOptions(
+        return CompositionState(
             border_enabled=self._border_check.isChecked(),
             border_width=self._width_slider.value(),
             balloon_text=self._balloon_input.text(),
@@ -262,6 +263,10 @@ class InspectorPanel(QWidget):
                 bg_btn.property("bg_value") if bg_btn else BACKGROUND_TRANSPARENT
             ),
         )
+
+    def _current_options(self) -> StickerOptions:
+        """Snapshot every control into the single option bundle."""
+        return self._composition_state().to_options()
 
     def _emit_options(self) -> None:
         self.options_changed.emit(self._current_options())

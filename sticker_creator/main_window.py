@@ -7,7 +7,6 @@ current sticker. No explicit "confirm" step, no step indicator.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QSize, Slot
@@ -27,11 +26,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sticker_creator.action_enabler import ActionEnabler
+from sticker_creator.image_load_service import ImageLoadService
 from sticker_creator.segmentation.segmenter import Segmenter
 from sticker_creator.session import StickerSession
+from sticker_creator.sticker_naming import default_export_filename
 from sticker_creator.workflow import StickerWorkflow
 from sticker_creator.utils.clipboard import ClipboardManager
-from sticker_creator.utils.file_io import ImageLoader
 from sticker_creator.utils import sticker_export
 from sticker_creator.utils.sticker_export import export_sticker
 from sticker_creator.utils.icons import icon_undo, icon_clear
@@ -45,17 +46,6 @@ from sticker_creator.widgets.help_dialog import HelpDialog
 from sticker_creator.widgets.shortcuts_dialog import ShortcutsDialog
 from sticker_creator.widgets.toast_notification import ToastOverlay
 from sticker_creator.widgets.welcome_dialog import WelcomeDialog
-
-
-def _sanitize_for_filename(text: str, max_len: int = 40) -> str:
-    """Reduce arbitrary text to a safe filename fragment.
-
-    Keeps alphanumerics, spaces, hyphens, underscores; collapses runs to
-    single underscore; strips leading/trailing separators.
-    """
-    cleaned = re.sub(r"[^\w\s-]", "", text, flags=re.UNICODE)
-    cleaned = re.sub(r"[\s_-]+", "_", cleaned).strip("_")
-    return cleaned[:max_len]
 
 
 def _themed(name: str, fallback_sp: QStyle.StandardPixmap | None = None,
@@ -83,8 +73,12 @@ class MainWindow(QMainWindow):
 
         # Services
         self.segmenter = Segmenter()
-        self.image_loader = ImageLoader()
         self.clipboard_manager = ClipboardManager()
+        # Ingress policy (decode → persist source dir → push to session) lives
+        # in the service; the window keeps only the Qt dialogs around it.
+        self.image_loader = ImageLoadService(
+            self.session, clipboard=self.clipboard_manager
+        )
 
         # Owns the segmentation round: routes clicks → segment → mask back into
         # the session, gates on a loaded model, and tracks busy/elapsed time.
@@ -201,6 +195,15 @@ class MainWindow(QMainWindow):
         self._copy_action.triggered.connect(self._on_copy_sticker)
         self._copy_action.setEnabled(False)
         tb.addAction(self._copy_action)
+
+        # The session pushes (has_points, has_sticker); the enabler maps that
+        # pair onto these four actions. Wired to action_state_changed below.
+        self._action_enabler = ActionEnabler(
+            undo=self._undo_action,
+            clear=self._clear_action,
+            save=self._save_action,
+            copy=self._copy_action,
+        )
 
         from PySide6.QtWidgets import QSizePolicy
         spacer = QWidget()
@@ -342,11 +345,12 @@ class MainWindow(QMainWindow):
         self.image_viewer.clear_requested.connect(self.session.clear_prompts)
         self.inspector.options_changed.connect(self.session.set_options)
 
-        # Window slots — these need real presentation logic, not a relay:
-        # an image swap flips the stacked view + clears alerts, and action
-        # enablement is pushed wholesale from one session signal.
+        # Window slot — an image swap needs real presentation logic (flip the
+        # stacked view + clear alerts), not a relay. Action enablement is the
+        # ActionEnabler's pure rule, driven straight from the session's pushed
+        # (has_points, has_sticker) pair.
         self.session.image_changed.connect(self._on_session_image_changed)
-        self.session.action_state_changed.connect(self._on_action_state_changed)
+        self.session.action_state_changed.connect(self._action_enabler.apply)
 
     # ── Image loading ──────────────────────────────────────────────────────
 
@@ -364,19 +368,15 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _on_paste_image(self) -> None:
-        image = self.clipboard_manager.paste_image()
-        if image is None:
+        if not self.image_loader.load_from_clipboard().ok:
             self._status.showMessage("No image found in clipboard", 3000)
-            return
-        self.session.set_image(image, path=None)
 
     def _load_image(self, file_path: str) -> None:
-        image = self.image_loader.load(file_path)
-        if image is None:
-            QMessageBox.warning(self, "Open Image", f"Failed to load image:\n{file_path}")
-            return
-        get_settings().setValue(Keys.LAST_OPEN_DIR, str(Path(file_path).parent))
-        self.session.set_image(image, path=file_path)
+        outcome = self.image_loader.load_from_path(file_path)
+        if not outcome.ok:
+            QMessageBox.warning(
+                self, "Open Image", f"Failed to load image:\n{outcome.failed_path}"
+            )
 
     # ── Session → widgets ────────────────────────────────────────────────────
 
@@ -435,7 +435,7 @@ class MainWindow(QMainWindow):
         # The dialog mutates the shared catalog, which re-renders this window via
         # the catalog's models_changed / active_model_changed signals — no extra
         # cross-wiring needed.
-        ModelManager(self.segmenter, self).exec()
+        ModelManager(self.segmenter.catalog, self.segmenter, self).exec()
 
     @Slot(str)
     def _on_model_selected(self, name: str) -> None:
@@ -456,13 +456,9 @@ class MainWindow(QMainWindow):
         sticker = self.session.current_sticker
         if sticker is None:
             return
-        image_path = self.session.image_path
-        base = Path(image_path).stem if image_path else "sticker"
-        balloon_slug = _sanitize_for_filename(self.session.balloon_text)
-        if balloon_slug:
-            default_name = f"{base}_{balloon_slug}_sticker.png"
-        else:
-            default_name = f"{base}_sticker.png"
+        default_name = default_export_filename(
+            self.session.image_path, self.session.balloon_text
+        )
 
         settings = get_settings()
         start_dir = settings.value(Keys.LAST_SAVE_DIR, str(Path.home()))
@@ -508,22 +504,6 @@ class MainWindow(QMainWindow):
             "segmentation model.</p>"
             "<p>Built with PySide6 for KDE.</p>",
         )
-
-    # ── Action enablement ──────────────────────────────────────────────────
-
-    @Slot(bool, bool)
-    def _on_action_state_changed(self, has_points: bool, has_sticker: bool) -> None:
-        """Enable/disable actions straight from the session's pushed state.
-
-        The session is the single source: it announces (has_prompt_points,
-        has_sticker) whenever either transitions, so the window never re-reads
-        session properties to derive enablement. (Prompt points can't exist
-        without a loaded image, so has_points already implies an image.)
-        """
-        self._undo_action.setEnabled(has_points)
-        self._clear_action.setEnabled(has_points)
-        self._save_action.setEnabled(has_sticker)
-        self._copy_action.setEnabled(has_sticker)
 
     # ── Drag and drop ──────────────────────────────────────────────────────
 

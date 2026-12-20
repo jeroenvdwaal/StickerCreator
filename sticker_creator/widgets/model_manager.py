@@ -23,9 +23,25 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from sticker_creator.segmentation.model_catalog import ModelInfo
+from typing import Protocol
+
+from sticker_creator.segmentation.model_catalog import ModelCatalog, ModelInfo
 from sticker_creator.segmentation.model_installer import ModelInstaller
-from sticker_creator.segmentation.segmenter import Segmenter
+
+
+class ModelActivator(Protocol):
+    """The one capability the dialog needs to switch the active model.
+
+    A seam far narrower than the whole :class:`Segmenter`, which satisfies it.
+    Crucially this is NOT ``ModelCatalog.set_active_model``: the catalog only
+    *persists* the selection and emits ``active_model_changed``, whereas
+    ``Segmenter.set_active_model`` ALSO queues an off-thread checkpoint
+    (re)load. Driving activation through the catalog alone would persist the
+    choice but never load the new model — a regression. So the dialog reads
+    state from the catalog and routes the "Use" action through this activator.
+    """
+
+    def set_active_model(self, name: str) -> None: ...
 
 
 def _themed(*names: str) -> QIcon:
@@ -52,7 +68,8 @@ class ModelManager(QDialog):
 
     def __init__(
         self,
-        segmenter: Segmenter,
+        catalog: ModelCatalog,
+        activator: ModelActivator,
         parent: QWidget | None = None,
         installer: ModelInstaller | None = None,
     ):
@@ -61,8 +78,10 @@ class ModelManager(QDialog):
         self.setMinimumWidth(640)
         self.setMinimumHeight(480)
 
-        self._segmenter = segmenter
-        self._catalog = segmenter.catalog
+        # Read-only model state comes from the catalog; activation (which also
+        # triggers an off-thread reload) goes through the narrow activator seam.
+        self._catalog = catalog
+        self._activator = activator
         # The dialog owns its installer by default; tests/wiring may inject one.
         self._installer = installer or ModelInstaller(self._catalog, self)
         self._installer.progress.connect(self._on_download_progress)
@@ -295,7 +314,7 @@ class ModelManager(QDialog):
         """Make ``name`` the active model."""
         if name == self._catalog.active_model_name:
             return
-        self._segmenter.set_active_model(name)
+        self._activator.set_active_model(name)
         self.refresh()
 
     @Slot(str)

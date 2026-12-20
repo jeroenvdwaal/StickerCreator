@@ -73,3 +73,30 @@ def test_set_border_width_does_not_emit(inspector, qtbot):
     with qtbot.assertNotEmitted(inspector.options_changed):
         inspector.set_border_width(9)
     assert inspector._width_slider.value() == 9
+
+
+def test_pushed_auto_width_does_not_echo_into_next_emit(inspector, qtbot):
+    """A session-pushed auto width must not loop back as its own change event.
+
+    The session derives an auto border width from each mask and pushes it into
+    the panel via ``set_border_width`` (the incoming sync path). That push must
+    be silent — it must NOT itself fire ``options_changed`` — otherwise it would
+    echo straight back into ``session.set_options`` and the two would desync /
+    loop. The *next* genuine user change then emits a bundle carrying the live
+    slider value as the auto fallback, so the round-trip stays consistent.
+
+    This locks the desync-avoidance the consolidation refactor relied on at the
+    panel's real seam: ``set_border_width`` updates the slider under
+    ``blockSignals`` so the pushed value never re-enters the emit path.
+    """
+    # The incoming session push must be silent (no echoed change event).
+    with qtbot.assertNotEmitted(inspector.options_changed):
+        inspector.set_border_width(9)
+    assert inspector._width_slider.value() == 9
+
+    # The NEXT genuine user change emits exactly one bundle, and it carries the
+    # live slider value (9) as the width — the pushed value is folded in as the
+    # auto fallback, not replayed as a second spurious emission.
+    with qtbot.waitSignal(inspector.options_changed, timeout=1000) as blocker:
+        inspector._border_check.setChecked(False)
+    assert blocker.args[0].border_width == 9
