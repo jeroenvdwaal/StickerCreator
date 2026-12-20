@@ -79,3 +79,18 @@ def model_dir(tmp_path: Path) -> Path:
     path = tmp_path / "models"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+@pytest.fixture(autouse=True)
+def _release_clipboard_mime():
+    """Clear the clipboard after each test.
+
+    The offscreen clipboard otherwise still holds a Python-created QMimeData at
+    interpreter exit, and freeing it after PySide teardown segfaults.
+    """
+    yield
+    from PySide6.QtGui import QGuiApplication
+
+    app = QGuiApplication.instance()
+    if isinstance(app, QGuiApplication):
+        app.clipboard().clear()
