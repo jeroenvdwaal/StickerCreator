@@ -1,5 +1,5 @@
 # Hand-crafted CPU-only torch wheel module.
-# Pinned: torch 2.11.0+cpu, cp313 (matches io.qt.PySide.BaseApp//6.10 Python 3.13)
+# Pinned: torch 2.11.0+cpu, cp313 (matches io.qt.PySide.BaseApp//6.11 Python 3.13)
 # Source: https://download.pytorch.org/whl/cpu/torch/
 # Runtime deps NOT bundled here (filelock, sympy, networkx, jinja2, fsspec,
 # typing_extensions, mpmath, MarkupSafe, setuptools<82). Include the

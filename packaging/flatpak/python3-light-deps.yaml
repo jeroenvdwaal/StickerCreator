@@ -1,4 +1,4 @@
-# Generated with flatpak-pip-generator -r /tmp/req-light.txt --output python3-light-deps --yaml --prefer-wheels opencv-python,Pillow --wheel-arches x86_64,aarch64 --runtime org.kde.Sdk//6.10
+# Generated with flatpak-pip-generator -r /tmp/req-light.txt --output python3-light-deps --yaml --prefer-wheels opencv-python,Pillow --wheel-arches x86_64,aarch64 --runtime org.kde.Sdk//6.11
 name: python3-light-deps
 buildsystem: simple
 build-commands: []

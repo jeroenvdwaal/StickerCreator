@@ -1,4 +1,4 @@
-# Generated with flatpak-pip-generator -r /tmp/req-sam2deps.txt --output python3-sam2-deps --yaml --runtime org.kde.Sdk//6.10
+# Generated with flatpak-pip-generator -r /tmp/req-sam2deps.txt --output python3-sam2-deps --yaml --runtime org.kde.Sdk//6.11
 name: python3-sam2-deps
 buildsystem: simple
 build-commands: []

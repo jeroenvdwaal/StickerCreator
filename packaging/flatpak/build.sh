@@ -15,7 +15,7 @@ STATE=packaging/flatpak/.flatpak-builder
 BUILDDIR=packaging/flatpak/build-dir
 REPO=packaging/flatpak/repo
 
-KDE_BRANCH=6.10
+KDE_BRANCH=6.11
 RUNTIMES=(
   "org.kde.Platform//${KDE_BRANCH}"
   "org.kde.Sdk//${KDE_BRANCH}"

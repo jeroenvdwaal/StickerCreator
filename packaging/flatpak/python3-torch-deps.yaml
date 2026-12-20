@@ -1,4 +1,4 @@
-# Generated with flatpak-pip-generator -r /tmp/req-torchdeps.txt --output python3-torch-deps --yaml --runtime org.kde.Sdk//6.10
+# Generated with flatpak-pip-generator -r /tmp/req-torchdeps.txt --output python3-torch-deps --yaml --runtime org.kde.Sdk//6.11
 name: python3-torch-deps
 buildsystem: simple
 build-commands: []
