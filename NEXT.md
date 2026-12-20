@@ -14,7 +14,6 @@ Status as of 2026-12-20. Branch: `refactor/finish-seams-flatpak-6.11` (pushed, n
       untested; check that the BaseApp still ships Python 3.13 for the cp313 torch wheel.
 - [ ] Merge the branch into `main` and push (local `main` is 9 commits ahead of origin;
       the branch includes those commits).
-- [ ] Drop `stash@{0}` after the merge; its source files are all in the refactor commit.
 
 ## Done
 
